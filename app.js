@@ -1,0 +1,1211 @@
+(function(){
+"use strict";
+function key(d) {
+  const f = n=>String(n).padStart(2,'0')
+  return d.getFullYear()+'-'+f(d.getMonth()+1)+'-'+f(d.getDate())
+}
+function date(k) { return new Date(k+'T12:00:00') }
+function add(k,n) { let d=date(k); d.setDate(d.getDate()+n); return key(d) }
+function sunday(k){ return add(k,(7-date(k).getDay())%7) }
+function cents(s, min=0) {
+  let txt=String(s).trim().replace(',','.')
+  if (!/^\d{1,9}(?:\.\d{1,2})?$/.test(txt)) throw Error('Escribe la cantidad sin separador de miles, con hasta dos decimales.')
+  const n=Math.round(Number(txt)*100)
+  if(n<min) throw Error('La cantidad debe ser mayor que cero.')
+  return n
+}
+function fresh() {
+  return {version:1,payment:20000,gas:15000,goals:[],events:[]}
+}
+function recent(k){return add(k,-date(k).getDay())}
+function breakdown(unit,mask,gas) {
+  const count=(mask&1)+((mask&2)>>1), gross=count*unit
+  return {count,gross,net:gross-gas}
+}
+function totals(s) {
+  let cash=0,saved=0,income=0,spent=0,gas=0,driveGas=0
+  const byGoal=Object.fromEntries(s.goals.map(g=>[g.id,0]))
+  for(const e of s.events) {
+    if(e.type==='income'||e.type==='sunday'||e.type==='didi') {cash+=e.amount-e.cost-e.put; income+=e.amount;spent+=e.cost; if(e.type==='sunday')gas+=e.cost; if(e.type==='didi')driveGas+=e.drive.fuel}
+    else if(e.type==='expense') {cash-=e.amount;spent+=e.amount}
+    else if(e.type==='released') cash+=e.amount
+    else if(e.type==='move') cash-=e.put
+    if(e.goal) byGoal[e.goal]+=e.put
+    saved+=e.put
+  }
+  return {cash,saved,income,spent,byGoal,gas,driveGas}
+}
+function validate(s,today) {
+  const check=(v,msg='Revisa los datos del registro.')=>{if(!v)throw Error(msg)}
+  const amount=(n,min=1)=>Number.isSafeInteger(n)&&n>=min&&n<1e11
+  const goodDay=k=>typeof k==='string'&&/^\d{4}-\d\d-\d\d$/.test(k)&&key(date(k))===k
+  const id=v=>typeof v==='string'&&/^[a-zA-Z0-9-]{4,60}$/.test(v)
+  const label=v=>typeof v==='string'&&v.trim()&&v.length<=70
+  check(s.version===1&&amount(s.payment)&&s.payment<=49999999999&&amount(s.gas,0)&&Array.isArray(s.goals)&&Array.isArray(s.events))
+  const ids=new Set(),paid=new Set()
+  for(let g of s.goals) {
+    check(id(g.id)&&!ids.has(g.id)&&label(g.name)&&amount(g.target)&&Number.isInteger(g.icon)&&g.icon>=0&&g.icon<6&&Number.isInteger(g.rate)&&g.rate>=0&&g.rate<=100)
+    ids.add(g.id)
+  }
+  for(let e of s.events) {
+    check(id(e.id)&&!ids.has(e.id)&&goodDay(e.day)&&e.day<=today&&label(e.name)&&amount(e.amount,e.type==='didi'?0:1)&&Number.isSafeInteger(e.put)&&amount(Math.abs(e.put),0))
+    ids.add(e.id)
+    check(e.put!==0?s.goals.some(g=>g.id===e.goal):e.goal===null)
+    if(e.type==='income'||e.type==='sunday'||e.type==='didi') {
+      if(e.type==='didi')checkDrive(e,check,amount)
+      check(amount(e.cost,0)&&e.put>=0&&e.put<=Math.max(0,e.amount-e.cost),'Solo puedes apartar hasta el importe neto.')
+    } else if(e.type==='expense'){
+      check(e.put===0)
+      if(e.kind!==undefined||e.scope!==undefined||e.ml!==undefined){
+        check(['fuel','extra','house'].includes(e.kind)&&['personal','didi','sunday'].includes(e.scope))
+        check(e.kind!=='house'||e.scope==='personal')
+        check(e.scope!=='sunday'||(e.kind==='fuel'&&date(e.day).getDay()===0))
+        check(e.ml===undefined||(e.kind==='fuel'&&amount(e.ml)&&e.ml<1e9))
+      }
+    } else if(e.type==='released')check(e.put===0)
+    else if(e.type==='move')check(Math.abs(e.put)===e.amount)
+    else check(e.type==='opening'&&e.put===e.amount)
+    if(e.type==='sunday') {
+      check(date(e.day).getDay()===0&&[1,2,3].includes(e.mask)&&amount(e.unit)&&breakdown(e.unit,e.mask,e.cost).gross===e.amount)
+      check(!paid.has(e.day),'Ese domingo ya está registrado. Ábrelo para editarlo.')
+      paid.add(e.day)
+    }
+  }
+  const t=totals(s)
+  check(Number.isSafeInteger(t.cash)&&Number.isSafeInteger(t.saved))
+  for(const g of s.goals) {
+    check(t.byGoal[g.id]>=0,'Esta meta no tiene suficiente ahorro para ese movimiento.')
+    check(t.byGoal[g.id]<=g.target,'La cantidad supera la meta. Reduce el apartado o aumenta el objetivo.')
+  }
+  return s
+}
+function forecast(s,today,remaining,rate) {
+  const start=s.events.some(e=>e.type==='sunday'&&e.day===today)?add(today,7):sunday(today)
+  const weekly=Math.max(0,Math.round((s.payment*2-s.gas)*rate/100))
+  if(remaining<=0)return {count:0,weekly,day:today}
+  if(!weekly)return {count:null,weekly,day:null}
+  const count=Math.ceil(remaining/weekly)
+  return {weekly,count,day:count<=5200?add(start,7*(count-1)):null}
+}
+
+const paths = {
+scan:'M8 3H5q-2 0-2 2v3m0 8v3q0 2 2 2h3m8 0h3q2 0 2-2v-3m0-8V5q0-2-2-2h-3M3 12h18M8 8h8m-8 8h5',
+photos:'M7 4h13q1 0 1 1v13H7zM3 8v13h14m-9-7 4-4 4 4 2-2 3 3M17 8h.1',
+ticket:'M5 3l3 2 4-2 4 2 3-2v18l-3-2-4 2-4-2-3 2ZM9 9h6m-6 4h4',
+didi:'M4 10l2-5q.4-1 2-1h8q1.6 0 2 1l2 5m-16 0h16q2 0 2 3v4q0 1-1 1H3q-1 0-1-1v-4q0-3 2-3ZM5 14h2m10 0h2M4 18v2h3v-2m10 0v2h3v-2M2 9h2m16 0h2',
+left:'M15 5l-7 7 7 7',right:'M9 5l7 7-7 7',
+download:'M12 3v12m-5-5 5 5 5-5M4 15v4q0 2 2 2h12q2 0 2-2v-4',
+home:'M3 10l9-7 9 7v10a1 1 0 0 1-1 1h-5v-7H9v7H4a1 1 0 0 1-1-1Z',
+goals:'M4 21V4c6-5 10 4 16 0v11c-6 4-10-5-16 0',
+history:'M3 12a9 9 0 1 1 2 5.7M3 5v7h6m3-5v5l3 2',
+settings:'M3 7h4m4 0h10M3 17h10m4 0h4M7 7a2 2 0 1 0 4 0 2 2 0 1 0-4 0m6 10a2 2 0 1 0 4 0 2 2 0 1 0-4 0',
+plus:'M12 5v14M5 12h14',minus:'M5 12h14',close:'M6 6l12 12M6 18 18 6',down:'M6 9l6 6 6-6',
+sun:'M17 12a5 5 0 1 1-10 0 5 5 0 1 1 10 0M12 2v2m0 16v2M2 12h2m16 0h2M5 5l1.5 1.5m11 11L19 19M5 19l1.5-1.5m11-11L19 5',
+cal:'M5 5h14q2 0 2 2v12q0 2-2 2H5q-2 0-2-2V7q0-2 2-2M7 3v4m10-4v4M3 10h18M7 14h1m3 0h1m3 0h1M7 17h1m3 0h1',
+gas:'M3 21h12M5 21V5q0-2 2-2h5q2 0 2 2v16M5 10h9m0 3h1q2 0 2 2v2a2 2 0 0 0 4 0V8l-4-4m4 7h-1q-2 0-2-2V6',
+wallet:'M20 9V7H6q-4-1-1-3l13-2v5M3 5v13q0 2 2 2h15v-5m1-4h-5a2 2 0 0 0 0 4h5Z',
+check:'M4 13l5 5L20 6',
+coins:'M17 9A7 7 0 1 1 3 9a7 7 0 1 1 14 0m4 0a8 8 0 0 1-10 12M10 6v6m-2 0h4',
+dollar:'M16 7c0-4-9-4-9 1 0 4 10 3 10 8 0 5-10 5-10 1m5-15v20',
+moto:'M8 16a3 3 0 1 1-6 0 3 3 0 1 1 6 0m14 0a3 3 0 1 1-6 0 3 3 0 1 1 6 0M5 16h7l4-7H9l-4 7M3 8h4l5 8m7 0-4-11h-3',
+trip:'M3 12l7-3V5c0-4 4-4 4 0v4l7 3v3l-7-2v5l2 2v2l-4-1-4 1v-2l2-2v-5l-7 2z',
+laptop:'M4 16V5h16v11m-16 0-2 3h20l-2-3z',
+study:'M2 9l10-5 10 5-10 5zM6 12v5q6 5 12 0v-5m4-3v8',
+edit:'M4 16 16 4a2.8 2.8 0 0 1 4 4L8 20l-5 1zM14 6l4 4',
+delete:'M3 6h18M9 6V3h6v3M6 6l1 15h10l1-15m-7 5v5m3-5v5',
+chart:'M4 20V5m0 15h17M8 16v-3m5 3V8m5 8V4',
+pig:'M7 6c3-2 7-2 10 0l4-2-1 5 2 2v5h-3l-2 4h-3v-2H9v2H6l-1-4C1 14 2 9 7 6M4 10Q1 11 1 8m14 2h1m-8-2h3'
+}
+function i(name,n=20){return '<svg aria-hidden="true" width="'+n+'" height="'+n+'" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round"><path d="'+paths[name]+'"/></svg>'}
+
+
+
+const $=s=>document.querySelector(s), main=$('#main'), dialog=$('#dialog'), form=$('#form')
+const fmt=new Intl.NumberFormat('es-MX',{minimumFractionDigits:0,maximumFractionDigits:2})
+const withCents=new Intl.NumberFormat('es-MX',{minimumFractionDigits:2,maximumFractionDigits:2})
+const money=n=>(n<0?'−':'')+'$'+(n%100?withCents:fmt).format(Math.abs(n)/100)
+const dec=n=>String(n/100),today=()=>key(new Date())
+const nice=(k,full=false)=>date(k).toLocaleDateString('es-MX',{day:'numeric',month:'short',...(full||k.slice(0,4)!==today().slice(0,4)?{year:'numeric'}:{})}).replace(/\./g,'')
+const uid=()=>globalThis.crypto?.randomUUID?.() || [Date.now().toString(36),Math.random().toString(36).slice(2)].join('-')
+const esc=s=>String(s).replace(/\&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;')
+const clone=s=>JSON.parse(JSON.stringify(s))
+const icons=['goals','moto','dollar','trip','laptop','study'], labels=['Bandera','Moto','Dinero','Viaje','Computadora','Estudios']
+const driveIncome={fare:'Viajes sin desglose',cash:'Efectivo',app:'Pago en la app',tip:'Propinas',bonus:'Bonos'}
+const driveCosts={fee:'Comisión',tax:'Retenciones',fuel:'Gasolina',toll:'Casetas',other:'Otros gastos'}
+const driveFields={...driveIncome,...driveCosts}
+const driveSum=(v,group)=>Object.keys(group).reduce((n,k)=>n+v[k],0)
+function checkDrive(e,check,amount){
+ const v=e.drive
+ check(v&&typeof v==='object'&&!Array.isArray(v)&&typeof v.split==='boolean')
+ check(Object.keys(driveFields).every(k=>amount(v[k],0)))
+ check(v.split?v.fare===0:v.cash===0&&v.app===0)
+ if(v.scan!=null)guardScan(v.scan,check,amount)
+ check(Number.isInteger(v.trips)&&v.trips>=0&&v.trips<=9999&&amount(v.hours,0)&&v.hours<=2400&&amount(v.km,0)&&v.km<=999999)
+ check(e.amount===driveSum(v,driveIncome)&&e.cost===driveSum(v,driveCosts)&&e.amount+e.cost>0,'Registra al menos un ingreso o un gasto de DiDi.')
+}
+function driveStats(events){
+ const t={amount:0,cost:0,put:0,trips:0,hours:0,minutes:0,km:0,partial:{},by:{}}
+ for(const k of Object.keys(driveFields))t.by[k]=0
+ for(const e of events){
+  if(forDrive(e)){
+   t.cost+=e.amount;t.by[e.kind==='fuel'?'fuel':'other']+=e.amount
+   continue
+  }
+  t.amount+=e.amount;t.cost+=e.cost;t.put+=e.put
+  const scan=e.drive.scan
+  t.minutes+=scan?.minutes&&Math.round(scan.minutes*100/60)===e.drive.hours?scan.minutes:e.drive.hours*.6
+  for(const k of ['trips','hours','km']){
+   t[k]+=e.drive[k]
+   if((k!=='trips'||e.drive.scan)&&!e.drive[k])t.partial[k]=true
+  }
+  for(const k of Object.keys(driveFields))t.by[k]+=e.drive[k]
+ }
+ t.net=t.amount-t.cost
+ return t
+}
+const tripsText=n=>fmt.format(n)+(n===1?' viaje':' viajes')
+const countText=t=>!t.partial.trips?tripsText(t.trips):t.trips?tripsText(t.trips)+' o más':'Viajes sin conteo'
+const driveRate=(t,k)=>!t[k]||t.partial[k]?'—':money(Math.round(t.net*(k==='trips'?1:k==='hours'?60:100)/(k==='hours'?t.minutes:t[k])))
+const driveRanges={day:'Día',week:'Semana',month:'Mes',all:'Todo'}
+let driveRange='week',driveAnchor=null
+function drivePeriod(mode,anchor){
+ let start=anchor,end=anchor,label=nice(anchor,true)
+ if(mode==='week'){
+  start=add(anchor,-((date(anchor).getDay()+6)%7));end=add(start,6)
+  label=nice(start)+' – '+nice(end,true)
+ }else if(mode==='month'){
+  start=anchor.slice(0,7)+'-01'
+  const d=date(start);d.setMonth(d.getMonth()+1);end=add(key(d),-1)
+  label=dTitle(date(start).toLocaleDateString('es-MX',{month:'long',year:'numeric'}))
+ }else if(mode==='all')return {start:'',end:'9999-12-31',label:'Todo el historial'}
+ return {start,end,label}
+}
+const dTitle=str=>str[0].toUpperCase()+str.slice(1)
+function driveList(p){
+ return s.events.filter(e=>(e.type==='didi'||forDrive(e))&&e.day>=p.start&&e.day<=p.end).reverse().sort((a,b)=>b.day.localeCompare(a.day))
+}
+function changeDrivePeriod(dir){
+ const p=drivePeriod(driveRange,driveAnchor||today())
+ if(dir>0&&p.end>=today()||driveRange==='all')return
+ const next=dir<0?add(p.start,-1):add(p.end,1)
+ driveAnchor=drivePeriod(driveRange,next).end>=today()?null:next
+ render()
+}
+function driveLines(d,group){
+ return Object.entries(group).filter(([k])=>d[k]).map(([k,label])=>pair(label,money(d[k]))).join('')
+}
+function driveBreakdown(t,info){
+ return `<div class="drive-lines">
+ <div class="row group-title"><b>Ingresos</b><b>${money(t.amount)}</b></div>
+ ${driveLines(t.by,info?{...driveIncome,fare:info.netOnly?'Neto recibido':'Viajes y ajustes'}:driveIncome)}
+ <div class="row group-title"><b>Gastos y descuentos</b><b>${money(t.cost)}</b></div>
+ ${driveLines(t.by,driveCosts)}
+ ${pair('Ganancia neta',money(t.net),'sum'+(t.net<0?' negative':''))}
+ ${t.put?pair('Apartado para metas',money(t.put))+pair('Para tu disponible',money(t.net-t.put)):''}
+ </div>`
+}
+function driveEntries(list){
+ return list.map(e=>{
+  if(forDrive(e))return expenseRow(e,true)
+  const {value,name}=eventInfo(e),d=e.drive
+  const facts=[nice(e.day,true),d.scan&&!d.trips?'Sin conteo':tripsText(d.trips),d.hours?hhmm(Math.round(d.hours*60/100)):'',d.km?(d.scan?.estimatedKm?'≈ ':'')+fmt.format(d.km/100)+' km':''].filter(Boolean)
+  return `<button class="entry" data-a="event" data-id="${e.id}">${stamp('didi','tangerine')}<span class="log"><b>${name}</b><small>${facts.join(' · ')}</small></span><strong class="${value<0?'loss':'green'}">${money(value)}</strong>${i('right',16)}</button>`
+ }).join('')
+}
+function driveHome(){
+ const entries=driveList(drivePeriod('week',today())),t=driveStats(entries)
+ return `<section class="drive-home">
+ <button class="drive-shortcut" data-a="didi">${stamp('didi','tangerine')}<span><b>DiDi <span class="week-label">· Esta semana</span></b>
+ <small>${entries.length?`<strong class="${t.net<0?'loss':''}">${money(t.net)}</strong> netos · ${countText(t)}`:'Consulta tus ganancias'}</small></span>${i('right',17)}</button>
+ ${btn('addDrive','Jornada','plus','drive-add')}</section>`
+}
+function drivePage(){
+ const p=drivePeriod(driveRange,driveAnchor||today()),list=driveList(p),t=driveStats(list)
+ const data=!!list.length,all=driveRange==='all'
+ const partial=['hours','km'].some(k=>t[k]&&t.partial[k])
+ const measure=(k,suffix)=>t[k]?fmt.format(t[k]/100)+suffix+(t.partial[k]?'*':''):'Sin dato'
+ const hasOther=s.events.some(e=>e.type==='didi'||forDrive(e)),count=list.filter(e=>e.type==='didi').length
+ return `<section class="drive-top">
+ <div class="row drive-heading">${heading('didi','Mis ingresos de DiDi','tangerine')}${btn('addDrive','Registrar jornada','plus','primary')}</div>
+ <button type="button" data-a="scan" class="start-scan">${stamp('scan','tangerine')}<span><b>Importar capturas</b><small>Resumen diario y tablero de DiDi</small></span>${i('right',18)}</button>
+ <div class="drive-expenses">${btn('expense','Cargar gasolina','gas','plain','fuel')}${btn('expense','Gasto extra','plus','plain','extra')}</div>
+ <div class="drive-tools">
+ <div class="seg" role="group" aria-label="Periodo de DiDi">${Object.entries(driveRanges).map(([k,v])=>`<button data-a="driveRange" data-id="${k}" aria-pressed="${driveRange===k}">${v}</button>`).join('')}</div>
+ <div class="drive-date">${all?'':`<button aria-label="Periodo anterior" data-a="drivePrev">${i('left',18)}</button>`}<span>${p.label}</span>${all?'':`<button aria-label="Periodo siguiente" data-a="driveNext" ${p.end>=today()?'disabled':''}>${i('right',18)}</button>`}</div>
+ </div></section>
+ <section class="drive-summary">
+ <div class="drive-hero">${driveArt()}<div class="drive-total ${Math.abs(t.net)>=1000000?'drive-large':''}"><span>Ganancia neta</span><h1 class="${t.net<0?'loss':''}">${money(t.net)} <small>MXN</small></h1>
+ <p>${count===1?'1 jornada':count+' jornadas'} · ${countText(t)}</p></div>
+ <div class="drive-numbers"><span>Ingresos<b>${money(t.amount)}</b></span><span>Gastos y descuentos<b>${money(t.cost)}</b></span><span>En metas<b>${money(t.put)}</b></span></div>
+ </div>
+ <div class="card drive-rates">${heading('chart','Rendimiento')}
+ ${[['trips','Por viaje',countText(t)],['hours','Por hora',t.minutes?hhmm(Math.round(t.minutes))+(t.partial.hours?'*':''):measure('hours',' h')],['km','Por km',measure('km',' km')]].map(([k,title,n])=>`<div class="row drive-rate"><span>${title}<small>${n}</small></span><strong class="${t.net<0&&driveRate(t,k)!=='—'?'loss':''}">${driveRate(t,k)}</strong></div>`).join('')}
+ ${data&&Object.keys(t.partial).length?`<p class="hint">Para ver cada promedio, anota ese dato en todas las jornadas.${partial?' * Total parcial.':''}</p>`:''}
+ </div></section>
+ ${driveInsights(list)}
+ ${data?`<div class="drive-details"><section class="card">${heading('wallet','Desglose del periodo','gold')}${driveBreakdown(t)}</section>
+ <section class="card history"><div class="row">${heading('history','Movimientos','stone')}${btn('csvDrive','CSV','download','link')}</div>${driveEntries(list)}</section></div>`:
+ `<section class="card drive-empty">${stamp('didi','tangerine')}<div><h2>${hasOther?'Sin movimientos en este periodo':'Registra tu primera jornada'}</h2><p class="hint">${hasOther?'Puedes revisar otro periodo o agregar una jornada.':'Anota un viaje o el turno completo. La ganancia se suma a tu disponible y puedes apartar una parte para tus metas.'}</p></div>
+ ${hasOther&&!all?btn('driveRange','Ver todas','','soft','all'):btn('addDrive','Registrar jornada','plus','soft')}</section>`}`
+}
+function driveDetail(e){
+ const d=e.drive,t=driveStats([e]),facts=[nice(e.day,true),d.scan&&!d.trips?'Sin conteo':tripsText(d.trips),d.hours?hhmm(Math.round(d.hours*60/100)):'',d.km?(d.scan?.estimatedKm?'≈ ':'')+fmt.format(d.km/100)+' km':''].filter(Boolean)
+ openSheet(esc(e.name),`<p class="hint">${facts.join(' · ')}</p><div class="box drive-box">${driveBreakdown(t,d.scan)}</div>
+ ${d.scan?reportBox(d.scan):''}
+ ${e.goal?pair('Meta',esc(goal(e.goal).name)):''}
+ ${btn('editDrive','Editar jornada','edit','primary full',e.id)}
+ ${btn('remove','Eliminar jornada','delete','danger full',e.id)}`)
+}
+function driveExport(){
+ const p=drivePeriod(driveRange,driveAnchor||today()),records=driveList(p)
+ const rows=[['Fecha','Tipo','Viajes','Horas','Km',...Object.values(driveFields),'Ingresos','Gastos y descuentos','Neto','A metas','A disponible','Litros','Precio por litro','Origen','Neto de captura','Efectivo de captura','En línea de captura','Duración (min)','Encuentro y destino (min)','Km estimados']]
+ const decimal=n=>(n/100).toFixed(2)
+ for(const e of records){
+  if(forDrive(e)){
+   const col=e.kind==='fuel'?'fuel':'other'
+   rows.push([e.day,spendKinds[e.kind].label,'','','',...Object.keys(driveFields).map(k=>decimal(k===col?e.amount:0)),'0.00',decimal(e.amount),decimal(-e.amount),'0.00',decimal(-e.amount),e.ml?e.ml/1000:'',e.ml?decimal(Math.round(e.amount*1000/e.ml)):'',...Array(7).fill('')])
+   continue
+  }
+  const d=e.drive
+  rows.push([e.day,'Jornada',d.trips,d.hours?decimal(d.hours):'',d.km?decimal(d.km):'',...Object.keys(driveFields).map(k=>decimal(d[k])),...([e.amount,e.cost,e.amount-e.cost,e.put,e.amount-e.cost-e.put].map(decimal)),'','',d.scan?'Captura':'Manual',...[d.scan?.net,d.scan?.cash,d.scan?.online].map(v=>v==null?'':decimal(v)),d.scan?.minutes??'',d.scan?.active??'',d.scan?.estimatedKm?'Sí':''])
+ }
+ const blob=new Blob(['\ufeff'+rows.map(r=>r.join(',')).join('\r\n')+'\r\n'],{type:'text/csv;charset=utf-8'})
+ downloadFile(blob,'DiDi-'+(p.start||'todo')+'.csv')
+}
+function downloadFile(blob,name){
+ const url=URL.createObjectURL(blob),link=document.createElement('a')
+ link.href=url;link.download=name;document.body.append(link);link.click();link.remove()
+ setTimeout(()=>URL.revokeObjectURL(url),30000)
+}
+
+const scanTitle='Importar capturas'
+function selectScans(){
+ openSheet(scanTitle,`
+ <div class="read-intro">
+ <div class="read-example">${stamp('scan','tangerine')}<div><h3>Un día de DiDi</h3><p>En Tus ganancias, selecciona <b>Diario</b> y el total después de impuestos.</p></div></div>
+ <ol class="read-steps"><li><span>1</span><div><b>Resumen del día</b><p>Incluye la fecha, el total y el desglose de viajes.</p></div></li>
+ <li><span>2</span><div><b>Tablero de ganancias</b> <small>Opcional</small><p>Incluye los impuestos, las solicitudes y la duración del mismo día.</p></div></li></ol>
+ <input hidden type="file" id="scanFiles" accept="image/*" multiple>
+ <button type="button" class="primary full read-pick" id="selectImages">${i('photos',22)} Elegir 1 o 2 capturas</button>
+ <p class="hint read-local">Las imágenes se leen en tu dispositivo. Solo se guardan los datos que confirmes.</p>
+ ${btn('addDrive','Registrar manualmente','','link full')}</div>`)
+ const input=$('#scanFiles')
+ $('#selectImages').onclick=()=>input.click()
+ input.onchange=()=>{
+  const files=Array.from(input.files||[])
+  input.value=''
+  if(!files.length)return
+  if(files.length>2)return error(Error('Selecciona una o dos imágenes de un solo día.'))
+  if(files.some(f=>f.size>20*1024*1024||!f.size||!/^image\/(jpe?g|png|heic|heif|webp|avif)$/i.test(f.type)))return error(Error('Selecciona capturas de hasta 20 MB cada una, preferentemente PNG o JPG.'))
+  readScans(files)
+ }
+}
+async function prepareScan(file){
+ const src=URL.createObjectURL(file)
+ try{
+  const img=new Image()
+  await new Promise((ok,no)=>{img.onload=ok;img.onerror=()=>no(Error('No se pudo abrir una imagen. Prueba con una captura PNG o JPG.'));img.src=src})
+  const w=img.naturalWidth,h=img.naturalHeight
+  if(w<300||h<300||w*h>26000000)throw Error('Usa una captura legible de la pantalla de ganancias, sin bordes ni recortes extremos.')
+  const scale=Math.min(1.8,(w>=860&&w<=1250?1:1050/w),3000/h)
+  if(scale===1&&/image\/(jpe?g|png)/i.test(file.type))return new Uint8Array(await file.arrayBuffer())
+  const canvas=document.createElement('canvas')
+  canvas.width=Math.round(w*scale);canvas.height=Math.round(h*scale)
+  const ctx=canvas.getContext('2d',{alpha:false})
+  if(!ctx)throw Error('No hay memoria para procesar esta imagen. Prueba solo con el resumen.')
+  ctx.fillStyle='#fff';ctx.fillRect(0,0,canvas.width,canvas.height)
+  ctx.imageSmoothingQuality='high'
+  ctx.drawImage(img,0,0,canvas.width,canvas.height)
+  const blob=await new Promise(ok=>canvas.toBlob(ok,'image/png'))
+  canvas.width=canvas.height=1
+  if(!blob)throw Error('No se pudo preparar la imagen. Usa PNG o JPG.')
+  return new Uint8Array(await blob.arrayBuffer())
+ }finally{URL.revokeObjectURL(src)}
+}
+async function imageId(file){
+ if(!globalThis.crypto?.subtle)return ''
+ const digest=await crypto.subtle.digest('SHA-256',await file.arrayBuffer())
+ return Array.from(new Uint8Array(digest),n=>n.toString(16).padStart(2,'0')).join('')
+}
+async function readScans(files){
+ openSheet('Leyendo capturas',`<div class="scan-progress">${stamp('scan','tangerine')}<h3 id="scanStatus" role="status">Preparando el lector…</h3>
+ <progress id="readerProgress" value="1" max="100" aria-label="Avance de la lectura"></progress>
+ <p class="hint">Mantén Domingo abierto. Podrás corregir los datos antes de guardar.</p>${btn('close','Cancelar','','plain full')}</div>`)
+ const status=$('#scanStatus'),meter=$('#readerProgress')
+ let worker=null,disposed=false,timeout,fail,step=0
+ const running=()=>!disposed&&status.isConnected&&dialog.open
+ const abort=new Promise((_,reject)=>{fail=reject})
+ const clean=()=>{
+  if(disposed)return
+  disposed=true;clearTimeout(timeout)
+  dialog.removeEventListener('close',onClose)
+  if(worker)worker.terminate().catch(()=>{})
+ }
+ const onClose=()=>{clean();fail(Error('Cancelado'))}
+ dialog.addEventListener('close',onClose)
+ const loadError='No se pudo iniciar el lector local. Abre Domingo con internet desde su enlace publicado e inténtalo de nuevo.'
+ const work=async()=>{
+  if(!globalThis.Tesseract||!globalThis.Worker||location.protocol==='file:')throw Error(loadError)
+  const ids=[]
+  for(const file of files)ids.push(await imageId(file))
+  if(ids[0]&&ids[0]===ids[1])throw Error('Elegiste dos veces la misma imagen. Selecciona el resumen y, si quieres, su tablero.')
+  if(!running())return
+  worker=await Tesseract.createWorker('eng',1,{
+   workerPath:'./lector/worker.min.js',corePath:'./lector/tesseract-core-lstm.js',langPath:'./lector',
+   gzip:false,workerBlobURL:false,cacheMethod:'none',errorHandler:()=>fail(Error(loadError)),
+   logger:m=>{
+    if(!running())return
+    if(m.status==='recognizing text')meter.value=Math.max(meter.value,12+86*(step+Math.min(1,m.progress||0)/2)/files.length)
+    else if(m.status==='loading language traineddata')meter.value=8
+   }
+  })
+  if(!running()){await worker.terminate();return}
+  const pages=[]
+  for(let j=0;j<files.length;j++){
+   step=j;meter.value=12+86*j/files.length
+   status.textContent='Leyendo imagen '+(j+1)+' de '+files.length+'…'
+   const image=await prepareScan(files[j])
+   if(!running())return
+   const pass=async psm=>{
+    await worker.setParameters({tessedit_pageseg_mode:psm,user_defined_dpi:'240'})
+    const {data}=await worker.recognize(image,{},{tsv:true,text:true})
+    return DomingoOCR.describe(data.tsv,today())
+   }
+   let p=await pass('11')
+   if(!running())return
+   if(p.summary||!p.board||p.minutes==null||p.trips==null||p.tax==null){
+    step=j+.5
+    const alt=await pass('6')
+    if(!running())return
+    p=DomingoOCR.blend(p,alt)
+   }
+   pages.push(p)
+  }
+  meter.value=100
+  const result=DomingoOCR.combine(pages)
+  result.report.source=ids[pages.findIndex(p=>p.summary&&p.net!=null)]||''
+  return result
+ }
+ try{
+  timeout=setTimeout(()=>fail(Error('La lectura tardó demasiado. Intenta primero con la captura del resumen.')),120000)
+  const result=await Promise.race([work(),abort])
+  if(!running()||!result)return
+  const already=s.events.find(e=>e.type==='didi'&&result.report.source&&e.drive.scan?.source===result.report.source)
+  clean()
+  if(already)return showDuplicate(already)
+  driveSheet(null,result)
+ }catch(err){
+  if(!running())return
+  clean()
+  const reason=err instanceof Error&&/^(Elige|Selecciona|No |Usa |Revisa|Falta|La lectura|Elegiste)/.test(err.message)?err.message:'No pude leer los datos. Prueba con capturas completas en PNG o JPG desde la app publicada.'
+  openSheet('Revisar capturas',`<p>${esc(reason)}</p><p class="hint">No se guardó ningún movimiento.</p>${btn('scan','Elegir otras capturas','photos','primary full')}${btn('addDrive','Registrar manualmente','','plain full')}`)
+ }finally{clean()}
+}
+function showDuplicate(e){
+ openSheet('Captura ya registrada',`<div class="box">${pair('Jornada',nice(e.day,true))}${pair('Neto guardado',money(e.amount-e.cost),'sum')}</div>
+ <p>Este resumen ya está en tu historial. Abre la jornada para corregirla o completar sus datos.</p>
+ ${btn('event','Ver jornada','didi','primary full',e.id)}${btn('scan','Elegir otras capturas','photos','plain full')}`)
+}
+function guardScan(info,check,amount){
+ check(info&&typeof info==='object'&&[1,2].includes(info.images)&&amount(info.net,0))
+ for(const k of ['assumed','inferred','netOnly','estimatedKm'])if(info[k]!=null)check(typeof info[k]==='boolean')
+ check(typeof info.source==='string'&&/^(?:[a-f0-9]{64})?$/.test(info.source))
+ for(const k of ['cash','online','perKm','perTrip','perHour','refund','other']){
+  if(info[k]!=null)check(Number.isSafeInteger(info[k])&&Math.abs(info[k])<1e11)
+ }
+ for(const k of ['minutes','active','trips'])if(info[k]!=null)check(Number.isInteger(info[k])&&info[k]>=0&&info[k]<=(k==='trips'?9999:1440))
+ check(Array.isArray(info.chart)&&info.chart.length<=24)
+ const hours=new Set()
+ let total=0
+ for(const v of info.chart){
+  check(Number.isInteger(v.hour)&&v.hour>=0&&v.hour<24&&!hours.has(v.hour)&&Number.isSafeInteger(v.value)&&Math.abs(v.value)<1e11)
+  hours.add(v.hour);total+=v.value
+ }
+ check(!hours.size||total===info.net)
+}
+const hhmm=n=>Math.floor(n/60)+' h '+String(n%60).padStart(2,'0')+' min'
+const hourName=n=>String(n).padStart(2,'0')+':00'
+function reportBox(report){
+ const metrics=[['Efectivo','cash'],['En línea','online'],['Reembolso','refund'],['Otro ajuste','other'],['Por kilómetro','perKm'],['Por solicitud','perTrip'],['Por hora','perHour']]
+ return `<details class="drive-more scan-original"><summary>Datos de la captura ${i('down',18)}</summary><div class="drive-more-body">
+ ${pair('Neto de DiDi',money(report.net))}
+ ${metrics.filter(([label,k])=>report[k]!=null&&(!['refund','other'].includes(k)||report[k])).map(([label,k])=>pair(label,money(report[k]))).join('')}
+ ${report.trips!=null?pair('Solicitudes',String(report.trips)):''}
+ ${report.minutes!=null?pair('Duración',hhmm(report.minutes)):''}
+ ${report.active!=null?pair('Al encuentro y destino',hhmm(report.active)):''}
+ <p class="hint">El efectivo y el saldo en línea ya forman parte del total. Estos datos son de consulta.</p>
+ ${report.chart.length?`<div class="scan-hourly"><b>Ganancias por hora del día</b>${hourlyBars(report.chart)}</div>`:''}</div></details>`
+}
+function hourlyBars(chart){
+ const top=Math.max(1,...chart.map(v=>Math.abs(v.value)))
+ return chart.slice().sort((a,b)=>a.hour-b.hour).map(v=>`<div><span>${hourName(v.hour)}</span><span class="scan-track"><span class="${v.value<0?'negative':''}" style="width:${Math.abs(v.value)*100/top}%"></span></span><b class="${v.value<0?'loss':''}">${money(v.value)}</b></div>`).join('')
+}
+function driveInsights(list){
+ const days=new Map(),hrs=new Map()
+ let valid=0
+ for(const e of list){
+  days.set(e.day,(days.get(e.day)||0)+(forDrive(e)?-e.amount:e.amount-e.cost))
+  const info=e.drive?.scan
+  if(!info?.chart?.length||info.net!==e.amount-e.drive.tax-e.drive.fee)continue
+  valid++
+  for(const {hour,value} of info.chart){
+   const v=hrs.get(hour)||{hour,total:0,n:0}
+   v.total+=value;v.n++;hrs.set(hour,v)
+  }
+ }
+ const ranked=[...hrs.values()].map(v=>({...v,value:Math.round(v.total/v.n)})).sort((a,b)=>b.value-a.value)
+ const dates=[...days].sort((a,b)=>b[0].localeCompare(a[0])).slice(0,7)
+ if(!ranked.length&&dates.length<2)return ''
+ return `<section class="card insights">${heading('chart','Comparativo de DiDi','tangerine')}
+ ${ranked.length?`<div class="best-hour">${pair('Mejor hora · '+hourName(ranked[0].hour),money(ranked[0].value))}<p class="hint">${valid>1?'Promedio por franja horaria según las gráficas disponibles.':'Según la gráfica de DiDi.'} Antes de tus gastos personales y de manejo.</p></div>`:''}
+ ${dates.length>=2?`<details class="drive-more"><summary>Neto por día · ${dates.length} días recientes ${i('down',18)}</summary><div class="drive-more-body">${dates.map(([day,val])=>pair(nice(day,true),money(val))).join('')}<p class="hint">Incluye los gastos de manejo registrados en DiDi.</p></div></details>`:''}</section>`
+}
+
+
+function driveSheet(old,scan){
+ const base=old?.drive||scan?.values||{},t=totals(s)
+ const info=scan?.report||base.scan
+ const kmGuess=info?.perKm>0?Math.round(info.net*100/info.perKm):0
+ const conflict=day=>s.events.find(e=>e.type==='didi'&&e.id!==old?.id&&e.day===day&&e.amount>0)
+ const active=drivePeriod(driveRange,driveAnchor||today())
+ const initialDay=scan?scan.day:old?.day||(page==='didi'&&active.end<today()?active.end:today())
+ const val=k=>base[k]?dec(base[k]):''
+ const cashField=(k,label=driveFields[k])=>field('d-'+k,label,val(k))
+ const unitField=(k,label,ph)=>`<label class="field">${label}<input type="text" id="d-${k}" inputmode="decimal" autocomplete="off" maxlength="7" value="${val(k)}" placeholder="${ph}"></label>`
+ const opt=(key,legend,content,opened)=>`<details class="drive-more" id="${key}" ${opened?'open':''}><summary>${legend}${i('down',18)}</summary><div class="drive-more-body">${content}</div></details>`
+ const canSave=s.goals.some(g=>g.id===old?.goal||t.byGoal[g.id]<g.target)
+ let isSplit=!!base.split
+ const initName=old?.name!=='DiDi · Resumen diario'&&old?.name.startsWith('DiDi · ')?old.name.slice('DiDi · '.length):''
+ openSheet(scan?'Revisa tu jornada':old?'Editar jornada de DiDi':'Nueva jornada de DiDi',`
+ ${scan?`<div class="scan-head">${i('scan',20)}<span>${info.images===2?'2 capturas · 1 jornada':'Resumen diario'} · Solo en tu dispositivo</span></div>`:''}
+ <div class="drive-live" aria-live="polite"><span>Ingresos<b id="d-income"></b></span><span>Gastos<b id="d-cost"></b></span><span>Neto<b id="d-net"></b></span></div>
+ ${info?`<div class="scan-note">
+ ${pair('Neto leído en DiDi',money(info.net))}
+ ${info.minutes?`<p class="hint">${info.trips?info.trips+' solicitudes · ':''}${hhmm(info.minutes)} de duración</p>`:''}
+ ${scan?`<p class="hint">${scan.warnings.map(esc).join(' ')}</p>`:''}
+ </div>`:''}
+ <div class="drive-fields">
+ <div class="drive-two drive-when"><label class="field">Fecha<input type="date" id="d-date" value="${initialDay}" max="${today()}" required></label>
+ <label class="field">Viajes<input id="d-trips" type="text" maxlength="4" inputmode="numeric" value="${base.trips??1}" placeholder="Sin dato" autocomplete="off"></label></div>
+ <p class="hint" id="d-warning" hidden></p>
+ ${scan?'<div id="scanClash" hidden></div>':''}
+ <div class="seg drive-method" ${info?'hidden':''} role="group" aria-label="Captura de tarifas"><button type="button" id="d-simple">Total de viajes</button><button type="button" id="d-split">Por método de pago</button></div>
+ <div id="d-single" class="${info?'drive-two':''}">${cashField('fare',info?.netOnly?'Neto recibido':info?'Viajes antes de impuestos':'Cobro por viajes')}${info?cashField('tax',info.inferred?'Retención estimada':'Impuestos'):''}</div>
+ <div id="d-dual" class="drive-two">${cashField('cash')}${cashField('app')}</div>
+  ${info?`<p class="hint">Los impuestos se anotan en positivo. El saldo en línea ya está incluido.</p>
+ ${reportBox(info)}
+ <div id="scanDiff" class="scan-diff" hidden><p id="scanDiffMsg"></p>
+ <label><input type="checkbox" id="scanOverride"> Revisé la diferencia y quiero guardar mis importes.</label></div>`:'<p class="hint">Registra un viaje o el turno completo. Si ya contaste el efectivo, no lo sumes de nuevo.</p>'}
+ <div class="drive-two">${cashField('fuel')}${cashField('fee','Comisión de DiDi')}</div>
+ <p class="hint">${info?'Agrega una comisión solo si la pagaste por separado.':'Deja en cero las comisiones y retenciones que DiDi ya haya descontado.'}</p>
+ ${opt('d-extra','Propinas, bonos y otros gastos',`
+ <div class="drive-two">${cashField('tip')}${cashField('bonus')}${info?'':cashField('tax')}${cashField('toll')}</div>
+ ${cashField('other','Otros gastos del turno')}
+ <p class="hint">Incluye solo extras que aún no estén en los cobros y gastos que no hayas registrado antes.</p>`,base.tip||base.bonus||(!info&&base.tax)||base.toll||base.other)}
+ ${opt('d-distance','Horas, kilómetros y nota',`<div class="drive-two">${unitField('hours','Horas','Ej. 2.5')}${unitField('km','Kilómetros','Ej. 42')}</div>
+ ${kmGuess>0&&kmGuess<=999999?`<button class="use-km" type="button" id="useKm">${i('chart',16)} Usar estimación de ${fmt.format(kmGuess/100)} km</button><p class="hint">Estimación con el neto y la tarifa por km de DiDi. Escribe la distancia real si la conoces.</p>`:''}
+ <p class="hint">Usa horas decimales. Por ejemplo, 2.5 equivale a 2 h 30 min.</p>${textField(initName,'Ej. Turno de la tarde','Nota opcional')}`,base.hours||base.km||initName)}
+ ${canSave?goalSelect(old?.goal,true)+`<div id="d-saving" hidden>
+ ${field('d-put','Apartar para mi meta',dec(old?.put||0))}
+ <div class="d-percent">${[25,50,100].map(n=>`<button type="button" data-pct="${n}">${n}%</button>`).join('')}</div>
+ <p id="d-limit" class="hint"></p></div>`:''}
+ ${pair(old?'Cambio en tu disponible':'Para tu disponible','<span id="d-available"></span>','sum')}
+ </div>`,old?'Guardar cambios':scan?'Confirmar y guardar':'Guardar jornada',()=>{
+  const day=$('#d-date').value
+  if(!day||key(date(day))!==day||day>today())throw Error('Elige la fecha de hoy o una fecha anterior.')
+  const trips=$('#d-trips').value.trim()||(info?'0':'')
+  if(scan&&conflict(day))throw Error('Ya existe una jornada de esa fecha. Revísala antes de importar el total diario.')
+  if(!/^\d{1,4}$/.test(trips))throw Error('Escribe el número de viajes sin decimales.')
+  const {drive,amount,cost}=readDrive()
+  drive.trips=Number(trips);drive.hours=readDecimal('hours','Horas');drive.km=readDecimal('km','Kilómetros')
+  if(info){
+   if(amount-drive.tax-drive.fee!==info.net&&!$('#scanOverride').checked)throw Error('Revisa la diferencia con el neto leído y confirma tus importes antes de guardar.')
+   drive.scan=clone(info)
+   drive.scan.estimatedKm=drive.km>0&&$('#d-km').dataset.estimate==='yes'&&drive.km===kmGuess
+  }
+  if(drive.hours>2400)throw Error('Una jornada puede durar hasta 24 horas.')
+  if(drive.km>999999)throw Error('Revisa los kilómetros de la jornada.')
+  if(!info&&!drive.trips&&(drive.cash||drive.app||drive.fare))throw Error('Anota al menos un viaje para registrar esas tarifas.')
+  if(!amount&&!cost)throw Error('Registra al menos un ingreso o un gasto de DiDi.')
+  if(amount>=1e11||cost>=1e11)throw Error('El total supera el importe permitido.')
+  const dest=$('#dest')?.value,put=dest?readDecimal('put','Apartado'):0
+  if(put>Math.max(0,amount-cost))throw Error('El apartado supera la ganancia neta de esta jornada.')
+  if(dest&&put>remaining(dest))throw Error('El apartado supera lo que falta para tu meta.')
+  const note=$('#concept').value.trim()
+  const e={type:'didi',id:old?.id||uid(),day,name:note?'DiDi · '+note:info?'DiDi · Resumen diario':'Jornada de DiDi',amount,cost,put,goal:put?dest:null,drive}
+  const n=clone(s)
+  if(old)n.events[n.events.findIndex(v=>v.id===old.id)]=e
+  else n.events.push(e)
+  const prev=driveAnchor
+  if(page==='didi'&&(day<active.start||day>active.end))driveAnchor=day
+  try{save(n,old?'Jornada actualizada':'Jornada guardada · Neto '+money(amount-cost))}
+  catch(err){driveAnchor=prev;throw err}
+ })
+ function readDecimal(k,title){
+  const el=$('#d-'+k)
+  try{return el.value.trim()?cents(el.value):0}
+  catch{throw Error('Revisa «'+title+'». Usa un importe positivo o cero y hasta dos decimales.')}
+ }
+ function readDrive(){
+  const drive={split:isSplit}
+  for(const [k,title] of Object.entries(driveFields)){
+   const hidden=isSplit?k==='fare':k==='cash'||k==='app'
+   drive[k]=hidden?0:readDecimal(k,title)
+  }
+  return {drive,amount:driveSum(drive,driveIncome),cost:driveSum(drive,driveCosts)}
+ }
+ function remaining(id){return goal(id).target-t.byGoal[id]+(old?.goal===id?old.put:0)}
+ function warn(){
+  const day=$('#d-date').value,other=s.events.filter(e=>e.day===day&&e.id!==old?.id)
+  const messages=[]
+  const paid=separateCosts(day,'didi')
+  if(paid.total)messages.push('Ya descontaste por separado '+[paid.fuel?money(paid.fuel)+' de gasolina':'',paid.extra?money(paid.extra)+' de otros gastos':''].filter(Boolean).join(' y ')+'. No repitas esos importes aquí. El neto de arriba corresponde solo a esta jornada.')
+  if(other.some(e=>e.type==='sunday'))messages.push('Ya registraste Mi domingo en esta fecha. Evita repetir cobros o gasolina.')
+  if(!scan&&other.some(e=>e.type==='didi'))messages.push('Ya hay otra jornada de DiDi este día. Agrega solo viajes nuevos.')
+  if(scan){
+   const duplicate=conflict(day)
+   const box=$('#scanClash')
+   box.hidden=!duplicate
+   box.innerHTML=duplicate?`<p>Ya hay una jornada en esta fecha. Para evitar duplicar tus ganancias, revisa la que guardaste.</p>${btn('event','Ver jornada guardada','didi','white full',duplicate.id)}`:''
+   form.querySelector('.go').disabled=!!duplicate
+  }
+  $('#d-warning').textContent=messages.join(' ');$('#d-warning').hidden=!messages.length
+ }
+ let pct=null
+ function live(){
+  const dest=$('#dest')?.value
+  if(canSave)$('#d-saving').hidden=!dest
+  let net
+  try{
+   const {amount,cost,drive}=readDrive()
+   net=amount-cost
+   if(info){
+    const readNet=amount-drive.tax-drive.fee
+    $('#scanDiff').hidden=readNet===info.net
+    if($('#scanDiff').dataset.net!==String(readNet))$('#scanOverride').checked=false
+    $('#scanDiff').dataset.net=String(readNet)
+    $('#scanDiffMsg').textContent='El desglose da '+money(readNet)+' antes de gasolina, casetas y otros gastos. DiDi muestra '+money(info.net)+'. Revisa los importes.'
+   }
+   $('#d-income').textContent=money(amount);$('#d-cost').textContent=money(cost)
+   $('#d-net').textContent=money(net);$('#d-net').classList.toggle('loss',net<0)
+  }catch{
+   for(const k of ['income','cost','net','available'])$('#d-'+k).textContent='—'
+   return
+  }
+  if(dest){
+   const cap=Math.min(remaining(dest),Math.max(0,net))
+   if(pct!==null)$('#d-put').value=dec(Math.min(cap,Math.max(0,Math.round(net*pct/100))))
+   $('#d-limit').textContent='Puedes apartar hasta '+money(cap)+' de esta jornada.'
+   for(const b of form.querySelectorAll('[data-pct]'))b.setAttribute('aria-pressed',String(pct===Number(b.dataset.pct)))
+  }
+  try{
+   const put=dest?readDecimal('put','Apartado'):0
+   const available=net-put-(old?old.amount-old.cost-old.put:0)
+   $('#d-available').textContent=money(available)
+   $('#d-available').classList.toggle('loss',available<0)
+  }catch{$('#d-available').textContent='—'}
+ }
+ function method(v){
+  isSplit=v;$('#d-single').hidden=v;$('#d-dual').hidden=!v
+  $('#d-simple').setAttribute('aria-pressed',String(!v));$('#d-split').setAttribute('aria-pressed',String(v))
+  live()
+ }
+ $('#d-simple').onclick=()=>method(false);$('#d-split').onclick=()=>method(true)
+ $('#d-date').onchange=warn
+ for(const k of Object.keys(driveFields))$('#d-'+k).oninput=live
+ if(canSave){
+  $('#dest').onchange=()=>{pct=null;$('#d-put').value='0';live()}
+  $('#d-put').oninput=()=>{pct=null;live()}
+  for(const b of form.querySelectorAll('[data-pct]'))b.onclick=()=>{pct=+b.dataset.pct;live()}
+ }
+ if(info?.estimatedKm)$('#d-km').dataset.estimate='yes'
+ if($('#useKm'))$('#useKm').onclick=()=>{$('#d-km').value=dec(kmGuess);$('#d-km').dataset.estimate='yes';$('#useKm').textContent='Distancia estimada aplicada'}
+ $('#d-km').oninput=()=>{$('#d-km').dataset.estimate='no';if($('#useKm'))$('#useKm').textContent='Usar estimación de '+fmt.format(kmGuess/100)+' km'}
+ method(isSplit);warn()
+}
+
+function driveArt(){
+ return `<svg class="drive-art" aria-hidden="true" viewBox="0 0 340 182" fill="none">
+ <defs>
+ <linearGradient id="dSun" x1=".5" y1="0" x2=".5" y2="1"><stop stop-color="#ffc256"/><stop offset="1" stop-color="#ffdf96"/></linearGradient>
+ <linearGradient id="dCar" x1=".5" x2=".5" y2="1"><stop stop-color="#ff9252"/><stop offset="1" stop-color="#ed591d"/></linearGradient>
+ <linearGradient id="dRoad"><stop stop-color="#ffe8d2" stop-opacity="0"/><stop offset=".44" stop-color="#ffcc98"/></linearGradient>
+ </defs>
+ <circle cx="218" cy="82" r="76" fill="#ffdf9b" opacity=".46"/><circle cx="218" cy="82" r="64" fill="url(#dSun)"/>
+ <path fill="#fffaf0" d="M112 46q8-8 23-7a18 18 0 0 1 34-1q12-1 21 8ZM255 32q7-6 16-5 7-16 21-3 12 0 20 8Z"/>
+ <path fill="#f6b781" d="M35 147l22-25h19V98h15v9h17V87h21V72h14v16h12v30h25V90h38v20h18V75h30v31h16V60h16v22h20V62h22v94z"/>
+ <path d="M0 145q105-25 164-10c66 16 126-34 176-34v81H0Z" fill="url(#dRoad)"/>
+ <g stroke="#185c50" stroke-width="3"><path d="M307 138V90m0 32 9-12m-9-5-6-8M100 142v-30"/></g>
+ <path d="M305 122c-21-1-23-29-10-43 5-6 13-7 19 0 17 21 12 43-9 43Z" fill="#4b9d7e"/>
+ <path d="M307 139V93m0 23 9-13m-9 6-6-9" stroke="#216b54" stroke-width="3" stroke-linecap="round"/>
+ <path d="M73 145h267M47 155h91m-103 8h50m174 0h61" stroke="#fff8e8" stroke-width="3" stroke-linecap="round"/>
+ <ellipse cx="202" cy="153" rx="102" ry="8" fill="#a96837" opacity=".28"/>
+ <g stroke-linejoin="round"><path fill="url(#dCar)" d="M110 136v-18q0-7 11-10l20-4 21-25q5-5 15-5h38q9 0 16 6l23 24 24 7q11 4 11 16v13q0 4-7 4H119q-9 0-9-8Z"/>
+ <path d="M150 104l17-21q2-3 9-3h17v24Zm49-24h15q7 0 11 4l20 20h-46z" fill="#174d45"/>
+ <path d="m204 80 21 24h14l-22-24zm-31 0-18 24h9l18-24z" fill="#9fd7c6" opacity=".58"/>
+ <path d="M195 110v26m-25-21h9m43 0h7" stroke="#b34217" stroke-width="3" stroke-linecap="round"/>
+ <path d="M109 133h18m139 1h23" stroke="#263d3a" stroke-width="5" stroke-linecap="round"/>
+ <path d="M271 115h11l5 9h-11q-5-2-5-9Z" fill="#fff1bd"/><path d="M110 116h9v10h-9z" fill="#b94224"/>
+ ${[149,249].map(x=>`<circle cx="${x}" cy="140" r="17" fill="#183e36"/><circle cx="${x}" cy="140" r="8" fill="#fff5df"/><circle cx="${x}" cy="140" r="4" fill="#92af9f"/>`).join('')}</g>
+ <path d="M62 123h30M78 132h19" stroke="#ef995e" stroke-width="3" stroke-linecap="round"/>
+ </svg>`
+}
+
+const storage='domingo-mx.v1'
+let s=fresh(),last=null,locked=false,page='home',week=recent(today()),historyMonth='',draft,handler,timer
+try{
+ last=localStorage.getItem(storage)
+ if(last) s=validate(JSON.parse(last),today())
+} catch {locked=true}
+const goal=id=>s.goals.find(g=>g.id===id)
+const sunRecord=()=>s.events.find(e=>e.type==='sunday'&&e.day===week)
+function reset(){
+ const r=sunRecord(),charged=separateCosts(week,'sunday').fuel
+ draft={mask:r?.mask??3,unit:r?.unit??s.payment,gas:dec(r?.cost??(charged?0:s.gas))}
+}
+function toast(msg){
+ const t=$('#toast');t.textContent=msg;t.classList.add('shown')
+ clearTimeout(timer);timer=setTimeout(()=>t.classList.remove('shown'),3500)
+}
+function save(next,msg){
+ validate(next,today())
+ if(locked)throw Error('Activa el almacenamiento del navegador o recupera tu respaldo en Ajustes.')
+ if(localStorage.getItem(storage)!==last)throw Error('Hay cambios en otra ventana. Recarga la página para verlos.')
+ const str=JSON.stringify(next)
+ localStorage.setItem(storage,str)
+ last=str;s=next;dialog.close();reset();render();toast(msg)
+}
+function tab(next){page=next;historyMonth='';dialog.close();render();window.scrollTo(0,0)}
+function btn(a,txt,ic='',cl='primary',id=''){
+ return `<button type="button" class="${cl}" data-a="${a}" data-id="${id}">${ic?i(ic):''}${txt}</button>`
+}
+const stamp=(ic,cl='')=>`<span class="stamp ${cl}">${i(ic,22)}</span>`
+const heading=(ic,txt,cl='')=>`<div class="title">${stamp(ic,cl)}<h2>${txt}</h2></div>`
+const field=(id,name,value,ph='0',extra='')=>`<label class="field"><span>${name}</span><span class="price"><span>$</span><input type="text" inputmode="decimal" id="${id}" value="${esc(value)}" placeholder="${ph}" autocomplete="off" maxlength="12" ${extra}></span></label>`
+const amt=(id,min=0)=>cents($('#'+id).value,min)
+const pair=(a,b,cl='')=>`<div class="pair ${cl}"><span>${a}</span><strong>${b}</strong></div>`
+function hero(t){
+ return `<section class="hero"><div class="sky"></div><div class="balance"><span class="balance-title">${i('wallet',21)} Disponible para gastar</span>
+ <h1 class="${Math.abs(t.cash)>99999999?'smaller':''}">${money(t.cash)} <small>MXN</small></h1>
+ <div class="savings">En metas <strong>${money(t.saved)}</strong></div>
+ <div class="actions">${btn('income','Ingreso extra','plus')}${btn('expense','Gasto','minus','white')}${btn('move','Apartar','pig','white')}</div></div></section>`
+}
+function sundayPanel(){
+ const d=breakdown(draft.unit,draft.mask,0)
+ const r=sunRecord(),charged=separateCosts(week,'sunday').fuel
+ return `<section class="card sunday">
+ <div class="row">${heading('sun','Mi domingo','gold')}<button type="button" class="datebtn" data-a="date">${i('cal',17)}${nice(week)}${i('down',16)}</button></div>
+ <div class="checks">${[1,2].map(slot=>`<button type="button" class="payment" aria-pressed="${!!(draft.mask&slot)}" data-a="payment" data-id="${slot}"><span class="tick">${i('check',17)}</span><span>Pago ${slot}<strong>${money(draft.unit)}</strong></span></button>`).join('')}</div>
+ <div class="gross">${pair('Ingreso bruto',money(d.gross))}</div>
+ <div class="fuel">${field('gas',i('gas',19)+(charged?' Gasolina adicional':' Gasolina del día'),draft.gas)}</div>
+ ${charged?`<p class="hint gas-paid">Ya descontaste ${money(charged)} en cargas de Mi domingo. No vuelvas a sumarlas aquí.</p>`:''}
+ <div class="net"><span>Te quedan</span><strong id="netval"></strong></div>
+ <button class="primary full" data-a="sunday" id="reg">${r?'Revisar domingo guardado':'Registrar domingo'}</button>
+ </section>`
+}
+function updateNet(){
+ const area=$('#netval')
+ try{
+  const {net}=breakdown(draft.unit,draft.mask,cents(draft.gas));area.textContent=money(net);area.classList.toggle('loss',net<0)
+ }catch{area.textContent='—'}
+}
+function planText(g,saved,short=false){
+ const f=forecast(s,today(),g.target-saved,g.rate)
+ if(!f.count&&f.count!==0)return 'Sin aporte semanal previsto'
+ if(f.count===0)return '¡Meta alcanzada!'
+ return (short?'':money(f.weekly)+' por domingo · ')+fmt.format(f.count)+(f.count===1?' domingo':' domingos')+(f.day?' · '+nice(f.day,true):'')
+}
+function goalCard(g,t){
+ const val=t.byGoal[g.id],pct=val===g.target?100:Math.floor(val/g.target*100)
+ return `<button data-a="detail" data-id="${g.id}" class="goal"><div class="row"><div class="title">${stamp(icons[g.icon],'tone'+g.icon)}<h3>${esc(g.name)}</h3></div><b>${pct}%</b></div>
+ <div class="progress"><span style="width:${100*val/g.target}%"></span></div>
+ <div class="row sub"><span><strong>${money(val)}</strong> de ${money(g.target)}</span><span>Faltan ${money(g.target-val)}</span></div>
+ <div class="rate">${i('cal',16)} ${planText(g,val,true)}</div></button>`
+}
+function goalsPanel(t,all=false){
+ const has=s.goals.length>0
+ return `<section class="card goals"><div class="row">${heading('goals','Mis metas')}${has?btn('new','Nueva','plus','link'):''}</div>
+ ${has?`<div class="goal-list">${s.goals.slice(0,all?undefined:2).map(g=>goalCard(g,t)).join('')}</div>
+ ${!all&&s.goals.length>2?btn('goals','Ver todas las metas','','soft full'):''}
+ <p class="hint">Las fechas se estiman con los pagos de los domingos. Los apartados de DiDi se suman al registrarlos.</p>`:
+ `<div class="empty"><img src="./meta.svg" width="178" height="105" alt=""><h3>¿Para qué quieres ahorrar?</h3>
+ <p>Elige algo como una moto o fija una cantidad que quieras juntar.</p>
+ ${btn('new','Crear mi primera meta','plus','soft')}</div>`}</section>`
+}
+function eventInfo(e){
+ const linked=e.goal?esc(goal(e.goal).name):''
+ let ic='plus',color='',name=esc(e.name),value=e.amount,desc=''
+ if(e.type==='expense'){
+  const cat=spendKinds[kindOf(e)]
+  ic=cat.icon;color=cat.tone;value=-value
+  desc=spendDesc(e)
+  if(e.kind==='house'&&e.name!==cat.label)name='Para casa · '+name
+ }
+ if(e.type==='move'){ic='goals';name=(e.put>0?'Apartado para ':'Retiro de ')+linked;value=e.put;desc='Entre tu disponible y tus metas';color='blue'}
+ if(e.type==='opening'){ic='pig';name='Ahorro inicial · '+linked;color='blue'}
+ if(e.type==='released'){ic='wallet';name='Ahorro previo liberado';color='blue'}
+ if(['sunday','income','didi'].includes(e.type)){
+  value-=e.cost
+  if(e.type==='sunday'){ic='sun';color='gold';desc=money(e.amount)+' − '+money(e.cost)+' de gasolina'}
+  else if(e.type==='didi'){ic='didi';color='tangerine';desc=(e.drive.scan&&!e.drive.trips?'Sin conteo':tripsText(e.drive.trips))+' · '+money(e.amount)+' − '+money(e.cost)}
+  else if(e.cost)desc=money(e.amount)+' − '+money(e.cost)+' de gastos'
+  if(e.put)desc+=(desc?' · ':'')+money(e.put)+' para '+linked
+ }
+ return {ic,color,name,value,desc}
+}
+function history(all=false){
+ const sorted=[...s.events].reverse().sort((a,b)=>b.day.localeCompare(a.day))
+ const group=[...new Set(sorted.map(e=>e.day.slice(0,7)))]
+ if(!group.includes(historyMonth))historyMonth=''
+ const list=all?sorted.filter(e=>e.day.startsWith(historyMonth)):sorted.slice(0,4)
+ const t=totals({events:list,goals:s.goals}),breakdownCosts=spendStats(list)
+ return `<section class="card history"><div class="row">${heading('history',all?'Historial':'Últimos movimientos','stone')}${all&&sorted.length?`<select id="period" aria-label="Mes"><option value="">Todo</option>${group.map(m=>`<option ${historyMonth===m?'selected':''} value="${m}">${date(m+'-01').toLocaleDateString('es-MX',{month:'short',year:'numeric'})}</option>`).join('')}</select>`:sorted.length?btn('history','Ver todo','','link'):''}</div>
+ ${all?`<div class="metrics"><div>Ingresos<b>${money(t.income)}</b></div><div>Gastos<b>${money(t.spent)}</b></div><div>Neto<b>${money(t.income-t.spent)}</b></div></div><div class="cost-summary"><span>Gasolina <b>${money(breakdownCosts.fuel)}</b></span><span>Para casa <b>${money(breakdownCosts.house)}</b></span><span>Otros gastos <b>${money(breakdownCosts.extra)}</b></span>${breakdownCosts.deductions?'<span>Comisiones y retenciones <b>'+money(breakdownCosts.deductions)+'</b></span>':''}${btn('spendSummary','Ver gastos','chart','link','all')}</div><p class="hint">Los apartados y los retiros de tus metas no cuentan como gastos.</p>`:''}
+ ${list.map(e=>{const q=eventInfo(e);return `<button class="entry" data-a="event" data-id="${e.id}">${stamp(q.ic,q.color)}<span class="log"><b>${q.name}</b><small>${nice(e.day,true)}${q.desc?' · '+q.desc:''}</small></span><strong class="${q.value<0?'loss':q.color==='blue'?'':'green'}">${q.value>0?'+':''}${money(q.value)}</strong></button>`}).join('')||'<p class="none">Aquí verás tus ingresos, gastos y apartados cuando los registres.</p>'}
+ </section>`
+}
+function render(){
+ const t=totals(s)
+ $('nav').innerHTML=[['home','Inicio'],['didi','DiDi'],['goals','Metas'],['history','Historial']].map(([k,v])=>`<button data-a="${k}" ${page===k?'aria-current="page"':''}>${i(k)}${v}</button>`).join('')
+ $('#gear').innerHTML=i('settings',22)
+ const warn=locked?'<p class="loss">No pudimos leer tus datos. Revisa el almacenamiento del navegador antes de registrar movimientos.</p>':''
+ if(page==='home'){
+  main.innerHTML=warn+hero(t)+driveHome()+spendHome()+`<div class="grid">${sundayPanel()}${goalsPanel(t)}</div>`+history();updateNet()
+ }else if(page==='didi'){
+  main.innerHTML=warn+drivePage()
+ }else if(page==='goals'){
+  main.innerHTML=warn+`<section class="hero compact"><div class="sky"></div><div class="balance"><span class="balance-title">${i('pig')} Total en metas</span><h1>${money(t.saved)} <small>MXN</small></h1><div class="actions">${btn('new','Crear meta','plus')}${btn('move','Apartar','pig','white')}</div></div></section>`+goalsPanel(t,true)
+ } else main.innerHTML=warn+history(true)
+}
+function openSheet(title,html,label,fn){
+ handler=fn
+ form.innerHTML=`<div class="row top"><h2 id="modalTitle" tabindex="-1">${title}</h2><button type="button" class="round" data-a="close" aria-label="Cerrar">${i('close')}</button></div>
+ <div class="body">${html}</div><div id="error" role="alert"></div>${label?`<button type="submit" class="primary full go">${label}</button>`:''}`
+ if(!dialog.open)dialog.showModal()
+ dialog.scrollTop=0;$('#modalTitle').focus({preventScroll:true})
+}
+function error(e){
+ if(!dialog.open)return toast(e.message)
+ $('#error').textContent=e.message;$('#error').scrollIntoView({block:'nearest'})
+}
+form.onsubmit=e=>{e.preventDefault();try{handler?.()}catch(err){error(err)}}
+dialog.onclick=e=>{if(e.target===dialog){const r=dialog.getBoundingClientRect();if(e.clientX<r.left||e.clientX>r.right||e.clientY<r.top||e.clientY>r.bottom)dialog.close()}}
+function textField(value,placeholder,label='Concepto'){
+ return `<label class="field">${label}<input id="concept" type="text" maxlength="40" value="${esc(value)}" placeholder="${placeholder}" autocomplete="off"></label>`
+}
+const eventDay=()=>`<label class="field">Fecha<input type="date" id="day" value="${today()}" max="${today()}" required></label>`
+function goalSheet(old){
+ const start=old?totals(s).byGoal[old.id]:0
+ openSheet(old?'Editar meta':'Nueva meta',`${textField(old?.name||'','Ej. Moto o fondo de ahorro','Nombre de tu meta')}
+ <div class="iconset" role="group" aria-label="Ícono">${icons.map((x,j)=>`<label title="${labels[j]}"><input type="radio" name="icon" value="${j}" ${j===(old?.icon||0)?'checked':''} aria-label="${labels[j]}"><span>${i(x,23)}</span></label>`).join('')}</div>
+ ${field('target','¿Cuánto quieres juntar?',old?dec(old.target):'','10000')}
+ ${old?pair('Ahorrado hasta hoy',money(start)):field('initial','¿Cuánto ya tienes ahorrado?','0')}
+ <div class="box">${pair('Ahorro del neto dominical','<span id="percent"></span>')}<input type="range" min="0" max="100" step="1" aria-label="Porcentaje de ahorro" id="rate" value="${old?.rate??50}">
+ <div id="projection"></div></div>
+ <p class="hint">La estimación usa dos pagos de ${money(s.payment)} menos ${money(s.gas)} de gasolina. Tú confirmas cada apartado.</p>
+ ${old?btn('removeGoal','Eliminar meta','delete','danger full',old.id):''}`,old?'Guardar cambios':'Crear meta',()=>{
+  const name=$('#concept').value.trim()
+  if(!name)throw Error('Dale un nombre a tu meta.')
+  const target=amt('target',1),initial=old?start:amt('initial')
+  if(initial>target)throw Error('Tu ahorro supera el objetivo. Ajusta la cantidad.')
+  const g={id:old?.id||uid(),name,target,rate:+$('#rate').value,icon:+form.elements.icon.value}
+  const n=clone(s)
+  if(old)n.goals[n.goals.findIndex(v=>v.id===old.id)]=g
+  else{
+   n.goals.unshift(g)
+   if(initial)n.events.push({id:uid(),type:'opening',day:today(),amount:initial,goal:g.id,put:initial,name:'Ahorro inicial'})
+  }
+  save(n,old?'Meta actualizada':'Meta creada')
+ })
+ function preview(){
+  const rate=+$('#rate').value
+  $('#percent').textContent=rate+' %'
+  const w=forecast(s,today(),1,rate).weekly
+  let text='Indica un objetivo para estimar la fecha.'
+  try{
+   const a=amt('target',1),b=old?start:amt('initial')
+   text=b>a?'El ahorro supera tu objetivo.':planText({target:a,rate},b,true)
+  }catch{}
+  $('#projection').innerHTML=`<strong>${money(w)} por domingo</strong><p>${text}</p>`
+ }
+ for(let el of form.querySelectorAll('input'))el.oninput=preview
+ preview()
+}
+function detail(g){
+ const t=totals(s),v=t.byGoal[g.id]
+ openSheet(esc(g.name),`<div class="box">${pair('Ahorrado',money(v))}${pair('Objetivo',money(g.target))}${pair('Te faltan',money(g.target-v),'sum')}</div>
+ <div>${pair('Del neto del domingo',g.rate+' %')}<p class="hint">${planText(g,v)}. Estimación con dos pagos y ${money(s.gas)} de gasolina cada domingo para esta meta.</p></div>
+ ${v<g.target?btn('move','Apartar dinero','plus','primary full',g.id):''}
+ ${v>0?btn('out','Pasar a disponible','wallet','soft full',g.id):''}
+ ${btn('edit','Editar meta','edit','plain full',g.id)}`)
+}
+function goalSelect(id='',opt=false){
+ const t=totals(s)
+ const options=s.goals.filter(g=>g.id===id||t.byGoal[g.id]<g.target)
+ return `<label class="field">${opt?'¿Quieres apartar algo?':'Meta'}<select id="dest">${opt?'<option value="">Dejar todo disponible</option>':''}${options.map(g=>`<option value="${g.id}" ${id===g.id?'selected':''}>${esc(g.name)}</option>`).join('')}</select></label>`
+}
+function transfer(id,out=false){
+ const t=totals(s),g=goal(id)
+ if(!s.goals.length)return goalSheet()
+ if(!out&&!s.goals.some(v=>t.byGoal[v.id]<v.target))return toast('Todas tus metas están completas. Crea otra para seguir ahorrando.')
+ openSheet(out?'Retirar de la meta':'Apartar dinero',`
+ ${out?pair(esc(g.name),money(t.byGoal[id])):pair('Disponible para gastar',money(t.cash))}
+ ${out?'':goalSelect(id)}
+ ${field('value','Cantidad','')}
+ <p class="hint">Este registro mueve dinero entre tu disponible y tus metas dentro de Domingo.</p>`,out?'Pasar a disponible':'Confirmar apartado',()=>{
+  const amount=amt('value',1)
+  if(!out&&amount>t.cash) throw Error('No tienes suficiente dinero disponible para ese apartado.')
+  const n=clone(s)
+  n.events.push({id:uid(),day:today(),name:out?'Retiro':'Apartado',type:'move',amount,put:out?-amount:amount,goal:out?id:$('#dest').value})
+  save(n,out?'Dinero disponible':'Dinero apartado')
+ })
+}
+function income(isSunday=false){
+ const r=isSunday?sunRecord():null
+ if(isSunday&&!draft.mask)throw Error('Selecciona al menos un pago recibido.')
+ const cost=isSunday?cents(draft.gas):0
+ const {gross,net,count}=breakdown(draft.unit,draft.mask,cost)
+ const t=totals(s)
+ const has=s.goals.some(g=>g.id===r?.goal||t.byGoal[g.id]<g.target)
+ openSheet(isSunday?'Domingo '+nice(week,true):'Ingreso extra',`
+ ${isSunday?`<div class="box">${pair(count===1?'1 pago':'2 pagos',money(gross))}${pair('Gasolina','−'+money(cost))}${pair('Ingreso neto',money(net),'sum')}</div>`:
+ textField('','Ej. Venta')+field('value','Ingreso recibido','')+field('cost','Gastos de ese ingreso','0')+eventDay()+pair('Ingreso neto','<span id="net"></span>')}
+ ${has?goalSelect(r?.goal,true)+`<div id="putArea" hidden>${field('put','Apartar para la meta',dec(r?.put||0))}</div>`:''}
+ ${pair('Cambio en tu disponible','<span id="cashChange"></span>','sum')}
+ <p class="hint">${isSunday?(r?'Este cambio reemplazará el registro de ese domingo.':'Confirma solo los pagos que ya recibiste y el gasto real de gasolina.'):'Puedes registrar cualquier ingreso que ya hayas recibido.'} Los apartados son registros personales y no mueven dinero de tu banco.</p>`,r?'Guardar cambios':'Confirmar ingreso',()=>{
+  const e={type:isSunday?'sunday':'income',id:r?.id||uid(),day:isSunday?week:$('#day').value,name:isSunday?'Cobro del domingo':$('#concept').value.trim()||'Ingreso extra',amount:isSunday?gross:amt('value',1),cost:isSunday?cost:amt('cost'),goal:null,put:0}
+  if(isSunday)Object.assign(e,{unit:draft.unit,mask:draft.mask})
+  if($('#dest')?.value){
+   e.put=amt('put')
+   if(e.put)e.goal=$('#dest').value
+  }
+  const n=clone(s)
+  if(r)n.events[n.events.findIndex(v=>v.id===r.id)]=e
+  else n.events.push(e)
+  save(n,r?'Domingo actualizado':'Ingreso registrado')
+ })
+ function refresh(suggest=false){
+  const dest=$('#dest')?.value,g=goal(dest)
+  if($('#putArea'))$('#putArea').hidden=!g
+  try{
+   const value=isSunday?net:amt('value')-amt('cost')
+   if(!isSunday)$('#net').textContent=money(value)
+   if(g&&suggest){
+    const limit=g.target-t.byGoal[g.id]+(r?.goal===g.id?r.put:0)
+    $('#put').value=dec(Math.min(limit,Math.max(0,Math.round(value*g.rate/100))))
+   }
+   const v=value-(g?amt('put'):0)-(r?r.amount-r.cost-r.put:0)
+   $('#cashChange').textContent=(v>0?'+':'')+money(v)
+  }catch{if(!isSunday)$('#net').textContent='—';$('#cashChange').textContent='—'}
+ }
+ if(has){$('#dest').onchange=()=>refresh(true);$('#put').oninput=()=>refresh()}
+ if(!isSunday){$('#value').oninput=$('#cost').oninput=()=>refresh(true)}
+ refresh()
+}
+const spendKinds={
+ fuel:{label:'Gasolina',icon:'gas',tone:'tangerine'},
+ extra:{label:'Gasto extra',icon:'ticket',tone:'blue'},
+ house:{label:'Para casa',icon:'home',tone:''}
+}
+const kindOf=e=>e.kind||'extra'
+const forDrive=e=>e.type==='expense'&&e.scope==='didi'
+function costOf(e){
+ if(e.type==='expense')return e.amount
+ if(['income','sunday','didi'].includes(e.type))return e.cost
+ return 0
+}
+function spendStats(list){
+ const data={fuel:0,extra:0,house:0,deductions:0,total:0}
+ for(const e of list){
+  const n=costOf(e)
+  data.total+=n
+  if(e.type==='expense')data[kindOf(e)]+=n
+  else if(e.type==='sunday')data.fuel+=n
+  else if(e.type==='didi'){
+   data.fuel+=e.drive.fuel
+   data.extra+=e.drive.toll+e.drive.other
+   data.deductions+=e.drive.fee+e.drive.tax
+  }else if(e.type==='income')data.extra+=n
+ }
+ return data
+}
+function fuelText(e){
+ return e.ml?fmtL.format(e.ml/1000)+' L · '+money(Math.round(e.amount*1000/e.ml))+'/L':''
+}
+const fmtL=new Intl.NumberFormat('es-MX',{maximumFractionDigits:3})
+function spendDesc(e){
+ const kind=spendKinds[kindOf(e)]
+ return [kind.label,e.scope==='didi'?'DiDi':e.scope==='sunday'?'Mi domingo':e.kind==='house'?'':'Personal',fuelText(e)].filter(Boolean).join(' · ')
+}
+function expenseRow(e,withDate=false){
+ const info=eventInfo(e),name=e.type==='expense'?info.name:'Gastos de '+(e.type==='sunday'?'Mi domingo':info.name)
+ const note=e.type==='expense'?spendDesc(e):e.type==='didi'?'Incluidos en la jornada':'Incluidos en el ingreso'
+ return `<button type="button" class="entry" data-a="event" data-id="${e.id}">${stamp(info.ic,info.color)}<span class="log"><b>${name}</b><small>${withDate?nice(e.day,true)+' · ':''}${note}</small></span><strong class="loss">${money(-costOf(e))}</strong>${i('right',16)}</button>`
+}
+function household(day,except){
+ const month=day.slice(0,7)
+ const list=s.events.filter(e=>e.type==='expense'&&e.kind==='house'&&e.id!==except&&e.day.startsWith(month)).reverse().sort((a,b)=>b.day.localeCompare(a.day))
+ const total=list.reduce((n,e)=>n+e.amount,0)
+ return {list,total}
+}
+function houseLink(){
+ const {total}=household(today())
+ return `<button type="button" class="summary-house" data-a="houseLedger"><span>${i('home',18)}Para casa este mes</span><span><b>${money(total)}</b>${i('right',17)}</span></button>`
+}
+function houseLedger(anchor=today()){
+ const p=drivePeriod('month',anchor),{list,total}=household(anchor)
+ openSheet('Dinero para casa',`<div class="drive-date spend-date">
+ <button type="button" aria-label="Mes anterior" id="prevHouse">${i('left',18)}</button><span>${p.label}</span>
+ <button type="button" aria-label="Mes siguiente" id="nextHouse" ${p.end>=today()?'disabled':''}>${i('right',18)}</button></div>
+ <div class="box">${pair(list.length===1?'1 aportación':list.length+' aportaciones',money(total),'sum')}</div>
+ ${btn('expense','Registrar aportación','plus','primary full','house')}
+ <div class="house-list">${list.map(e=>`<button type="button" class="entry" data-a="event" data-id="${e.id}">${stamp('home')}<span class="log"><b>${e.name==='Para casa'?'Aportación para casa':esc(e.name)}</b><small>${nice(e.day,true)}</small></span><strong>${money(e.amount)}</strong>${i('right',16)}</button>`).join('')||'<p class="hint">Todavía no has registrado aportaciones este mes.</p>'}</div>`)
+ $('#prevHouse').onclick=()=>houseLedger(add(p.start,-1))
+ $('#nextHouse').onclick=()=>houseLedger(add(p.end,1))
+ const addBtn=form.querySelector?.('[data-id="house"]')
+ if(addBtn)addBtn.onclick=ev=>{ev.stopPropagation();expense('house',null,p.end<today()?p.end:today())}
+}
+let offlineReady=false
+function offlineStatus(){
+ const el=$('#offlineState')
+ if(!el)return
+ el.dataset.ready=offlineReady?'yes':'no'
+ el.textContent=offlineReady?'Lista para usar sin conexión.':'Abre la app con internet para descargar la versión sin conexión.'
+}
+function setupApp(){
+ if(typeof navigator==='undefined')return
+ if(navigator.standalone||window.matchMedia?.('(display-mode: standalone)').matches)document.documentElement.classList.add('standalone')
+ if(!('serviceWorker' in navigator)||!window.isSecureContext||location.protocol==='file:')return
+ navigator.serviceWorker.register('./sw.js',{scope:'./',updateViaCache:'none'})
+  .then(()=>navigator.serviceWorker.ready)
+  .then(()=>{offlineReady=true;offlineStatus()})
+  .catch(()=>{offlineReady=false;offlineStatus()})
+}
+
+
+function spendHome(){
+ const t=spendStats(s.events.filter(e=>e.day===today()))
+ return `<section class="spend-home card">
+ <button class="spend-today" data-a="spendSummary"><span>Gastos de hoy</span><strong>${money(t.total)}</strong>${i('right',17)}</button>
+ <div class="quick-spend">${Object.entries(spendKinds).map(([k,v])=>`<button type="button" data-a="expense" data-id="${k}" aria-label="Registrar ${v.label.toLowerCase()}">${stamp(v.icon,v.tone)}<span>${v.label}</span>${i('plus',16)}</button>`).join('')}</div>
+ ${houseLink()}
+ </section>`
+}
+function spendSummary(mode='day',anchor=today()){
+ const p=drivePeriod(mode,anchor)
+ const rows=s.events.filter(e=>costOf(e)>0&&e.day>=p.start&&e.day<=p.end).reverse().sort((a,b)=>b.day.localeCompare(a.day))
+ const t=spendStats(rows)
+ openSheet('Mis gastos',`
+ <div class="seg spend-switch" role="group" aria-label="Periodo de gastos">${Object.entries(driveRanges).map(([k,v])=>`<button type="button" data-a="spendSummary" data-id="${k}" aria-pressed="${mode===k}">${v}</button>`).join('')}</div>
+ ${mode==='all'?'':`<div class="drive-date spend-date"><button type="button" id="prevCost" aria-label="Periodo anterior">${i('left',18)}</button><span>${p.label}</span><button type="button" id="nextCost" aria-label="Periodo siguiente" ${p.end>=today()?'disabled':''}>${i('right',18)}</button></div>`}
+ <div class="box">${pair('Gasolina',money(t.fuel))}${pair('Otros gastos',money(t.extra))}${pair('Para casa',money(t.house))}${t.deductions?pair('Comisiones y retenciones',money(t.deductions)):''}${pair('Total gastado',money(t.total),'sum')}</div>
+ <div class="spend-feed">${rows.map(e=>expenseRow(e,mode!=='day')).join('')||'<p class="hint">Aún no hay gastos en este periodo.</p>'}</div>
+ ${btn('expense','Registrar gasto','plus','soft full','extra')}`)
+ if(mode!=='all'){
+  $('#prevCost').onclick=()=>spendSummary(mode,add(p.start,-1))
+  $('#nextCost').onclick=()=>spendSummary(mode,add(p.end,1))
+ }
+}
+function separateCosts(day,scope,except){
+ return spendStats(s.events.filter(e=>e.id!==except&&e.type==='expense'&&e.day===day&&e.scope===scope))
+}
+function expense(initial='extra',old,when){
+ const kind=old?kindOf(old):initial||'extra'
+ const active=drivePeriod(driveRange,driveAnchor||today())
+ const day=old?.day||when||(page==='didi'&&active.end<today()?active.end:today())
+ const scope=old?.scope||(page==='didi'?'didi':'personal')
+ const previous=totals(s).cash+(old?.amount||0)
+ openSheet(old?'Editar gasto':'Registrar gasto',`
+ <div class="seg expense-seg" role="group" aria-label="Tipo de gasto">${Object.entries(spendKinds).map(([k,v])=>`<button type="button" data-kind="${k}" aria-pressed="${kind===k}">${i(v.icon,18)}${v.label}</button>`).join('')}</div>
+ <div class="drive-two expense-fields">${field('value','Monto',old?dec(old.amount):'','0.00')}<label class="field">Fecha<input type="date" id="day" value="${day}" max="${today()}" required></label></div>
+ <div id="where"><label class="field">Cargar el gasto a<select id="scope"><option value="personal">Gastos personales</option><option value="didi">DiDi</option><option value="sunday">Mi domingo</option></select></label></div>
+ <div id="fuelData"><div class="drive-two">
+ <label class="field">Litros opcionales<input type="text" inputmode="decimal" id="litres" placeholder="Ej. 12.5" value="${old?.ml?old.ml/1000:''}" maxlength="10" autocomplete="off"></label>
+ <div class="litre-rate"><span>Precio por litro</span><b id="perLitre">—</b></div></div></div>
+ <label class="field"><span id="noteLabel"></span><input type="text" autocomplete="off" maxlength="70" id="concept" value="${esc(old&&old.name!==spendKinds[kind].label?old.name:'')}"></label>
+ <div id="houseMonth" hidden>${pair('Para casa en el mes','<span id="houseAfter"></span>')}</div>
+ <p class="hint" id="costHint"></p>
+ <div class="box cost-preview" aria-live="polite">${pair('Disponible después','<span id="after"></span>','sum')}<p id="over" hidden class="hint loss">Este gasto deja tu saldo en negativo.</p></div>`,old?'Guardar cambios':'Guardar gasto',()=>{
+  const day=$('#day').value
+  if(!day||key(date(day))!==day||day>today())throw Error('Usa una fecha de hoy o anterior.')
+  const amount=amt('value',1),scope=selectedScope()
+  const e={id:old?.id||uid(),type:'expense',kind:now,scope,day,amount,goal:null,put:0,name:$('#concept').value.trim()||spendKinds[now].label}
+  if(now==='fuel'&&$('#litres').value.trim())e.ml=readMl()
+  const n=clone(s)
+  if(old)n.events[n.events.findIndex(v=>v.id===old.id)]=e
+  else n.events.push(e)
+  const prev=driveAnchor
+  if(page==='didi'&&scope==='didi'&&(day<active.start||day>active.end))driveAnchor=day
+  try{save(n,(old?'Gasto actualizado':spendKinds[now].label+' · '+money(amount))+(scope==='didi'?' · DiDi':now==='house'?'':' · '+(scope==='sunday'?'Mi domingo':'Personal')))}
+  catch(err){driveAnchor=prev;throw err}
+ })
+ let now=kind
+ $('#scope').value=scope
+ function selectedScope(){return now==='house'?'personal':$('#scope').value}
+ function readMl(){
+  const str=$('#litres').value.trim().replace(',','.')
+  if(!/^\d{1,6}(\.\d{1,3})?$/.test(str)||+str<=0)throw Error('Escribe los litros con hasta tres decimales o deja el campo vacío.')
+  return Math.round(+str*1000)
+ }
+ function updatePreview(){
+  $('#over').hidden=true;$('#perLitre').textContent='—'
+  const home=now==='house'
+  $('#houseMonth').hidden=!home
+  if(home){
+   const current=household($('#day').value||today(),old?.id).total
+   let extra=0
+   try{extra=amt('value',1)}catch{}
+   $('#houseAfter').textContent=money(current+extra)
+  }
+  try{
+   const amount=amt('value',1),after=previous-amount
+   $('#after').textContent=money(after);$('#after').classList.toggle('loss',after<0);$('#over').hidden=after>=0
+   if(now==='fuel'&&$('#litres').value.trim()){
+    try{$('#perLitre').textContent=money(Math.round(amount*1000/readMl()))}catch{}
+   }
+  }catch{$('#after').textContent='—'}
+ }
+ function refresh(){
+  const day=$('#day').value,sunday=date(day).getDay()===0&&now==='fuel'
+  const option=$('#scope option[value=sunday]')
+  option.hidden=!sunday;option.disabled=!sunday
+  if(!sunday&&$('#scope').value==='sunday')$('#scope').value='personal'
+  const scope=selectedScope()
+  $('#modalTitle').textContent=now==='house'?(old?'Editar aportación':'Dinero para casa'):(old?'Editar gasto':'Registrar gasto')
+  const submit=form.querySelector?.('button.go')
+  if(submit)submit.textContent=old?'Guardar cambios':now==='house'?'Guardar aportación':'Guardar gasto'
+  $('#where').hidden=now==='house';$('#fuelData').hidden=now!=='fuel'
+  for(const b of form.querySelectorAll('[data-kind]'))b.setAttribute('aria-pressed',String(b.dataset.kind===now))
+  $('.expense-fields .field span').textContent=now==='house'?'¿Cuánto diste?':now==='fuel'?'Total pagado':'Monto del gasto'
+  $('#noteLabel').textContent=now==='house'?'¿A quién le diste el dinero? (opcional)':now==='fuel'?'Gasolinera o nota (opcional)':'Concepto (opcional)'
+  $('#concept').placeholder=now==='house'?'Ej. Mamá':now==='fuel'?'Ej. Carga de la mañana':'Ej. Estacionamiento'
+  let msg=now==='house'?'Anota el dinero que entregas para los gastos del hogar. Solo se descuenta de tu disponible.':scope==='didi'?'Se descuenta de tu ganancia de DiDi y de tu disponible una sola vez. No lo repitas en la jornada.':scope==='sunday'?'Esta carga se descuenta ahora. Al registrar Mi domingo, anota solo la gasolina adicional.':'Se descuenta de tu disponible sin cambiar la ganancia de DiDi.'
+  const embedded=s.events.filter(e=>e.day===day&&['sunday','didi'].includes(e.type)).reduce((n,e)=>n+(e.type==='sunday'?e.cost:e.drive.fuel),0)
+  if(now==='fuel'&&embedded)msg+=` Ya hay ${money(embedded)} de gasolina en los ingresos de esta fecha. Registra solo otra carga.`
+  $('#costHint').textContent=msg
+  updatePreview()
+ }
+ for(const b of form.querySelectorAll('[data-kind]'))b.onclick=()=>{now=b.dataset.kind;refresh()}
+ $('#scope').onchange=$('#day').onchange=refresh
+ $('#value').oninput=$('#litres').oninput=updatePreview
+ refresh()
+}
+
+
+function dayPicker(){
+ const current=recent(today())
+ const options=[...new Set([week,...Array.from({length:54},(_,j)=>add(current,-7*j)),...s.events.filter(e=>e.type==='sunday').map(e=>e.day)])].sort().reverse()
+ openSheet('Elegir domingo',`<label class="field">Fecha del cobro<select id="picked">${options.map(k=>`<option value="${k}" ${k===week?'selected':''}>${nice(k,true)}${s.events.some(e=>e.type==='sunday'&&e.day===k)?' · Registrado':''}</option>`).join('')}</select></label><p class="hint">Elige un domingo pasado o el de hoy. Puedes modificar lo cobrado y la gasolina de un registro anterior.</p>`,'Ver domingo',()=>{
+  week=$('#picked').value;reset();tab('home')
+ })
+}
+function eventSheet(e){
+ if(e.type==='didi')return driveDetail(e)
+ if(e.type==='expense'){
+  const q=eventInfo(e)
+  return openSheet(q.name,`<div class="box">${pair('Fecha',nice(e.day,true))}
+   ${pair('Tipo',spendKinds[kindOf(e)].label)}
+   ${e.kind==='house'?'':pair('Se descuenta de',e.scope==='didi'?'DiDi':e.scope==='sunday'?'Mi domingo':'Gastos personales')}
+   ${e.ml?pair('Carga',fmtL.format(e.ml/1000)+' L')+pair('Precio por litro',money(Math.round(e.amount*1000/e.ml))):''}
+   ${pair('Total pagado',money(e.amount),'sum')}</div>
+   ${btn('editCost','Editar gasto','edit','primary full',e.id)}
+   ${btn('remove','Eliminar gasto','delete','danger full',e.id)}`)
+ }
+ const {name,value}=eventInfo(e)
+ openSheet(name,`<div class="box">${pair('Fecha',nice(e.day,true))}
+ ${['income','sunday'].includes(e.type)?pair('Importe bruto',money(e.amount))+pair(e.type==='sunday'?'Gasolina':'Gastos',money(e.cost))+pair('Importe neto',money(value),'sum'):pair('Importe',money(e.amount))}
+ ${e.goal?pair(esc(goal(e.goal).name),money(e.put)):''}</div>
+ ${e.type==='sunday'?btn('editSun','Editar domingo','edit','soft full',e.day):''}
+ ${btn('remove','Eliminar movimiento','delete','danger full',e.id)}`)
+}
+function settings(){
+ openSheet('Ajustes',`<details class="install-help"><summary>${i('download',19)} Instalar en iPhone ${i('down',17)}</summary>
+ <ol><li>Abre la página publicada en Safari y toca <b>Compartir</b>.</li><li>Elige <b>Agregar a Inicio</b> y activa <b>Abrir como app web</b> si aparece.</li><li>Toca <b>Agregar</b> y abre Domingo desde su icono con internet la primera vez.</li></ol>
+ <p class="hint">Si ya usabas Domingo, exporta el respaldo anterior e impórtalo desde el icono nuevo.</p></details>
+ <p id="offlineState" class="hint" role="status"></p>
+ <p class="hint">Estos valores se usan en nuevos domingos y en las proyecciones. Los cobros guardados se conservan.</p>
+ ${field('payment','Monto por pago · 2 pagos',dec(s.payment))}
+ ${field('gasBase','Gasolina por domingo',dec(s.gas))}
+ <div class="box"><strong>Respaldo de tus datos</strong><p class="hint">Los datos se guardan en este dispositivo y no se sincronizan. Exporta una copia antes de cambiar de navegador o eliminar la app.</p>
+ <div class="row">${btn('export','Exportar','','white')}${btn('import','Importar','','white')}</div>
+ <input type="file" id="file" accept=".json,application/json" hidden></div>`,'Guardar ajustes',()=>{
+  const n=clone(s);n.payment=amt('payment',1);n.gas=amt('gasBase');save(n,'Ajustes guardados')
+ })
+ offlineStatus()
+ $('#file').onchange=async e=>{
+  const f=e.target.files[0]
+  if(!f)return
+  try{
+   if(f.size>8000000)throw Error()
+   const next=validate(JSON.parse(await f.text()),today())
+   openSheet('Importar respaldo',`<p>Se reemplazarán tus registros actuales por ${next.goals.length} metas y ${next.events.length} movimientos del archivo.</p>`,'Reemplazar mis registros',()=>save(next,'Respaldo importado'))
+  }catch{error(Error('Ese archivo no es un respaldo válido de Domingo.'))}
+ }
+}
+function run(a,id){
+ switch(a){
+  case 'home':case 'goals':case 'history':case 'didi':return tab(a)
+  case 'scan':return selectScans()
+  case 'addDrive':return driveSheet()
+  case 'editDrive':return driveSheet(s.events.find(e=>e.id===id))
+  case 'driveRange':driveRange=id;driveAnchor=null;return render()
+  case 'driveNext':return changeDrivePeriod(1)
+  case 'drivePrev':return changeDrivePeriod(-1)
+  case 'csvDrive':return driveExport()
+  case 'settings':return settings()
+  case 'close':return dialog.close()
+  case 'date':return dayPicker()
+  case 'new':return goalSheet()
+  case 'edit':return goalSheet(goal(id))
+  case 'detail':return detail(goal(id))
+  case 'move':case 'out':return transfer(id,a==='out')
+  case 'income':return income()
+  case 'houseLedger':return houseLedger()
+  case 'expense':return expense(id)
+  case 'editCost':return expense('',s.events.find(e=>e.id===id))
+  case 'spendSummary':return spendSummary(id||'day')
+  case 'sunday':return income(true)
+  case 'payment':
+   draft.mask^=Number(id)
+   $('.sunday').outerHTML=sundayPanel();updateNet()
+   return
+  case 'event':return eventSheet(s.events.find(e=>e.id===id))
+  case 'editSun':
+   week=id;reset();tab('home');$('.sunday').scrollIntoView({block:'center'});return
+  case 'remove':return openSheet('Eliminar movimiento','<p>Se actualizarán los saldos y cualquier apartado asociado. Esta acción no se puede deshacer.</p>','Confirmar eliminación',()=>{
+   const next=clone(s);next.events=next.events.filter(e=>e.id!==id)
+   save(next,'Movimiento eliminado')
+  })
+  case 'removeGoal':{
+   const v=totals(s).byGoal[id]
+   return openSheet('Eliminar meta',`<p>Se liberarán ${money(v)} a tu disponible. Se conservarán los cobros y se quitarán los traspasos de esta meta. Esta acción no se puede deshacer.</p>`,'Confirmar eliminación',()=>{
+    const next=clone(s)
+    next.goals=next.goals.filter(g=>g.id!==id)
+    next.events=next.events.filter(e=>e.goal!==id||e.type!=='move').map(e=>{
+     if(e.goal===id){
+      if(e.type==='opening'){e.type='released';e.name='Ahorro previo liberado'}
+      e.goal=null;e.put=0
+     }
+     return e
+    })
+    save(next,'Meta eliminada')
+   })
+  }
+  case 'export':return downloadFile(new Blob([JSON.stringify(s)],{type:'application/json'}),'Domingo-'+today()+'.json')
+  case 'import':return $('#file').click()
+ }
+}
+document.addEventListener('click',ev=>{
+ const b=ev.target.closest('button[data-a]')
+ if(!b)return
+ try{run(b.dataset.a,b.dataset.id)}catch(e){error(e)}
+})
+document.addEventListener('input',e=>{if(e.target.id==='gas'){draft.gas=e.target.value;updateNet()}})
+document.addEventListener('change',e=>{if(e.target.id==='period'){historyMonth=e.target.value;render()}})
+window.addEventListener('storage',e=>{if(e.key===storage&&e.newValue!==last){if(!dialog.open)location.reload();else toast('Los datos cambiaron en otra pestaña. Recarga antes de guardar.')}})
+let lastDay=today()
+document.addEventListener('visibilitychange',()=>{if(!document.hidden&&today()!==lastDay&&!dialog.open){lastDay=today();week=recent(lastDay);reset();render()}})
+reset();render()
+setupApp()
+
+})()
