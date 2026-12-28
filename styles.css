@@ -656,3 +656,61 @@ button.go:disabled{background:#dce5e0;color:#566860;cursor:not-allowed}
 @supports not (inset:0px){
  .use-km svg,.read-pick svg{margin-right:6px}
 }
+
+/* Efectivo y tarjeta en DiDi */
+.drive-payments{display:grid;gap:14px}
+.pay-total{font-size:1.12rem;font-variant-numeric:tabular-nums;text-align:right;color:var(--ink)}
+.pay-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px}
+.pay-tile{display:grid;gap:6px;padding:15px 16px;border-radius:17px;border:1px solid var(--line);min-width:0}
+.pay-cash{background:#f2faf5;border-color:#d7ece0}
+.pay-card{background:#f3f7ff;border-color:#dce6fb}
+.pay-label{display:flex;align-items:center;gap:9px;font-weight:580;font-size:.95rem;color:var(--muted)}
+.pay-label .stamp{width:34px;height:34px;border-radius:11px}
+.pay-label .stamp svg{width:19px;height:19px}
+.pay-tile strong{font-size:1.42rem;line-height:1.2;letter-spacing:-.04em;font-variant-numeric:tabular-nums;color:var(--ink);overflow-wrap:anywhere}
+.pay-cash strong:not(.loss){color:#0b5b43}
+.pay-card strong:not(.loss){color:#244c8a}
+.pay-tile small{font-size:.85rem;color:var(--muted);font-weight:460}
+.pay-bar{display:flex;height:10px;border-radius:999px;overflow:hidden;background:#e9eeeb}
+.pay-bar.split{gap:2px;background:transparent}
+.pay-bar span{display:block;height:100%}
+.pay-bar-cash{background:#1b8f67}
+.pay-bar-card{background:#3c73c7}
+.pay-unsplit{padding-top:10px;border-top:1px dashed var(--line);font-size:.9rem}
+.pay-mini{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:10px}
+.pay-mini-item{display:grid;gap:4px;padding:11px 13px;border-radius:14px;background:#f4f7f5;min-width:0}
+.pay-mini-item span{display:flex;align-items:center;gap:6px;font-size:.86rem;color:var(--muted);font-weight:540}
+.pay-mini-item strong{font-size:1.12rem;font-variant-numeric:tabular-nums;letter-spacing:-.03em;overflow-wrap:anywhere}
+.pay-tags{font-size:.82rem;color:#3a5a4f;font-weight:500}
+.drive-home-pay{font-size:.83rem;color:#6a594d;margin-top:2px}
+#scanPayWarn{color:#8c4217;background:#fff2df;padding:10px 12px;border-radius:10px;margin:0}
+@media(max-width:700px){
+ .pay-tile{padding:12px 13px;border-radius:15px}
+ .pay-tile strong{font-size:1.22rem}
+ .pay-label{font-size:.88rem;gap:7px}
+ .pay-label .stamp{width:30px;height:30px;border-radius:9px}
+ .pay-label .stamp svg{width:17px;height:17px}
+ .pay-total{font-size:1rem}
+ .drive-home-pay{font-size:.79rem}
+ .pay-tags{font-size:.79rem}
+}
+@media(max-width:420px){
+ .pay-grid,.pay-mini{gap:8px}
+ .pay-tile{padding:11px}
+ .pay-tile strong{font-size:1.08rem}
+ .pay-tile small{font-size:.8rem}
+ .pay-mini-item{padding:10px}
+ .pay-mini-item strong{font-size:1rem}
+}
+@media(max-width:365px){
+ .pay-label .stamp{display:none}
+ .pay-tile strong{font-size:1.02rem}
+ .pay-mini-item span svg{display:none}
+}
+@media(max-width:340px){
+ .pay-grid{grid-template-columns:minmax(0,1fr)}
+}
+@supports not (inset:0px){
+ .pay-label .stamp,.pay-mini-item span svg{margin-right:7px}
+ .pay-bar.split .pay-bar-cash{margin-right:2px}
+}

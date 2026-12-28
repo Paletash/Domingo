@@ -14,6 +14,13 @@ function cents(s, min=0) {
   if(n<min) throw Error('La cantidad debe ser mayor que cero.')
   return n
 }
+function signedCents(s) {
+  let txt=String(s).trim().replace(/[−–—]/g,'-').replace(',','.')
+  if (!/^-?\d{1,9}(?:\.\d{1,2})?$/.test(txt)) throw Error('Escribe la cantidad sin separador de miles, con hasta dos decimales (puede ser negativa).')
+  const n=Math.round(Number(txt)*100)
+  if(!Number.isSafeInteger(n)||Math.abs(n)>=1e11) throw Error('El importe supera el límite permitido.')
+  return n
+}
 function fresh() {
   return {version:1,payment:20000,gas:15000,goals:[],events:[]}
 }
@@ -114,6 +121,8 @@ study:'M2 9l10-5 10 5-10 5zM6 12v5q6 5 12 0v-5m4-3v8',
 edit:'M4 16 16 4a2.8 2.8 0 0 1 4 4L8 20l-5 1zM14 6l4 4',
 delete:'M3 6h18M9 6V3h6v3M6 6l1 15h10l1-15m-7 5v5m3-5v5',
 chart:'M4 20V5m0 15h17M8 16v-3m5 3V8m5 8V4',
+cash:'M3 6h18v12H3ZM15 12a3 3 0 1 1-6 0 3 3 0 0 1 6 0M6.5 9.5h.01M17.5 14.5h.01',
+card:'M3 6q0-2 2-2h14q2 0 2 2v12q0 2-2 2H5q-2 0-2-2ZM3 10h18M7 15h4',
 pig:'M7 6c3-2 7-2 10 0l4-2-1 5 2 2v5h-3l-2 4h-3v-2H9v2H6l-1-4C1 14 2 9 7 6M4 10Q1 11 1 8m14 2h1m-8-2h3'
 }
 function i(name,n=20){return '<svg aria-hidden="true" width="'+n+'" height="'+n+'" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round"><path d="'+paths[name]+'"/></svg>'}
@@ -130,7 +139,7 @@ const uid=()=>globalThis.crypto?.randomUUID?.() || [Date.now().toString(36),Math
 const esc=s=>String(s).replace(/\&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;')
 const clone=s=>JSON.parse(JSON.stringify(s))
 const icons=['goals','moto','dollar','trip','laptop','study'], labels=['Bandera','Moto','Dinero','Viaje','Computadora','Estudios']
-const driveIncome={fare:'Viajes sin desglose',cash:'Efectivo',app:'Pago en la app',tip:'Propinas',bonus:'Bonos'}
+const driveIncome={fare:'Viajes sin desglose',cash:'Efectivo',app:'Tarjeta',tip:'Propinas',bonus:'Bonos'}
 const driveCosts={fee:'Comisión',tax:'Retenciones',fuel:'Gasolina',toll:'Casetas',other:'Otros gastos'}
 const driveFields={...driveIncome,...driveCosts}
 const driveSum=(v,group)=>Object.keys(group).reduce((n,k)=>n+v[k],0)
@@ -143,8 +152,21 @@ function checkDrive(e,check,amount){
  check(Number.isInteger(v.trips)&&v.trips>=0&&v.trips<=9999&&amount(v.hours,0)&&v.hours<=2400&&amount(v.km,0)&&v.km<=999999)
  check(e.amount===driveSum(v,driveIncome)&&e.cost===driveSum(v,driveCosts)&&e.amount+e.cost>0,'Registra al menos un ingreso o un gasto de DiDi.')
 }
+function drivePayment(e){
+ if(e.type!=='didi')return {known:false,cash:0,card:0,unsplit:0}
+ const d=e.drive,didiNet=e.amount-d.fee-d.tax
+ if(d.scan){
+  if(d.scan.cash!=null&&d.scan.online!=null)return {known:true,cash:d.scan.cash,card:d.scan.online,unsplit:0}
+  return {known:false,cash:0,card:0,unsplit:didiNet}
+ }
+ if(d.split){
+  if(!e.amount&&!d.fee&&!d.tax)return {known:false,cash:0,card:0,unsplit:0}
+  return {known:true,cash:d.cash,card:d.app+d.tip+d.bonus-d.fee-d.tax,unsplit:0}
+ }
+ return {known:false,cash:0,card:0,unsplit:didiNet}
+}
 function driveStats(events){
- const t={amount:0,cost:0,put:0,trips:0,hours:0,minutes:0,km:0,partial:{},by:{}}
+ const t={amount:0,cost:0,put:0,trips:0,hours:0,minutes:0,km:0,partial:{},by:{},pay:{cash:0,card:0,total:0,unsplit:0,knownCount:0,unsplitCount:0,hasData:false}}
  for(const k of Object.keys(driveFields))t.by[k]=0
  for(const e of events){
   if(forDrive(e)){
@@ -152,6 +174,9 @@ function driveStats(events){
    continue
   }
   t.amount+=e.amount;t.cost+=e.cost;t.put+=e.put
+  const pay=drivePayment(e)
+  if(pay.known){t.pay.cash+=pay.cash;t.pay.card+=pay.card;t.pay.knownCount++}
+  else if(e.amount||e.drive.fee||e.drive.tax){t.pay.unsplit+=pay.unsplit;t.pay.unsplitCount++}
   const scan=e.drive.scan
   t.minutes+=scan?.minutes&&Math.round(scan.minutes*100/60)===e.drive.hours?scan.minutes:e.drive.hours*.6
   for(const k of ['trips','hours','km']){
@@ -161,6 +186,8 @@ function driveStats(events){
   for(const k of Object.keys(driveFields))t.by[k]+=e.drive[k]
  }
  t.net=t.amount-t.cost
+ t.pay.total=t.pay.cash+t.pay.card
+ t.pay.hasData=t.pay.knownCount>0
  return t
 }
 const tripsText=n=>fmt.format(n)+(n===1?' viaje':' viajes')
@@ -204,19 +231,39 @@ function driveBreakdown(t,info){
  ${t.put?pair('Apartado para metas',money(t.put))+pair('Para tu disponible',money(t.net-t.put)):''}
  </div>`
 }
+function drivePaymentCard(t){
+ const p=t.pay
+ if(!p.hasData&&!p.unsplitCount)return ''
+ const head=`<div class="row">${heading('card','Efectivo y tarjeta','blue')}${p.hasData?`<strong class="pay-total ${p.total<0?'loss':''}">${money(p.total)}</strong>`:''}</div>`
+ if(!p.hasData)return `<section class="card drive-payments">${head}<p class="hint">Sin desglose de efectivo y tarjeta en este periodo. Abre una jornada para dividirla por método de pago o importa tus capturas de DiDi.</p></section>`
+ const showPct=p.cash>=0&&p.card>=0&&p.total>0
+ const cashPct=showPct?Math.round(p.cash*100/p.total):0,cardPct=100-cashPct
+ const extCost=t.cost-t.by.fee-t.by.tax
+ const notes=[]
+ if(p.card<0)notes.push('El saldo negativo en tarjeta refleja comisiones o retenciones descontadas de cobros en efectivo.')
+ if(extCost>0)notes.push('Antes de gasolina y otros gastos del periodo ('+money(extCost)+').')
+ return `<section class="card drive-payments">${head}
+ <div class="pay-grid">
+ <div class="pay-tile pay-cash"><div class="pay-label">${stamp('cash')}<span>Efectivo</span></div><strong class="${p.cash<0?'loss':''}">${money(p.cash)}</strong><small>${showPct?cashPct+'% del total':'Cobrado en mano'}</small></div>
+ <div class="pay-tile pay-card"><div class="pay-label">${stamp('card','blue')}<span>Tarjeta</span></div><strong class="${p.card<0?'loss':''}">${money(p.card)}</strong><small>${showPct?cardPct+'% del total':p.card<0?'Saldo negativo en app':'En línea / app'}</small></div>
+ </div>
+ ${showPct?`<div class="pay-bar${cashPct>0&&cardPct>0?' split':''}" aria-hidden="true"><span class="pay-bar-cash" style="width:${cashPct}%"></span><span class="pay-bar-card" style="width:${cardPct}%"></span></div>`:''}
+ ${p.unsplitCount>0?pair('Sin desglose ('+(p.unsplitCount===1?'1 jornada':p.unsplitCount+' jornadas')+')',money(p.unsplit),'pay-unsplit'):''}
+ ${notes.length?`<p class="hint">${notes.join(' ')}</p>`:''}</section>`
+}
 function driveEntries(list){
  return list.map(e=>{
   if(forDrive(e))return expenseRow(e,true)
-  const {value,name}=eventInfo(e),d=e.drive
+  const {value,name}=eventInfo(e),d=e.drive,pay=drivePayment(e)
   const facts=[nice(e.day,true),d.scan&&!d.trips?'Sin conteo':tripsText(d.trips),d.hours?hhmm(Math.round(d.hours*60/100)):'',d.km?(d.scan?.estimatedKm?'≈ ':'')+fmt.format(d.km/100)+' km':''].filter(Boolean)
-  return `<button class="entry" data-a="event" data-id="${e.id}">${stamp('didi','tangerine')}<span class="log"><b>${name}</b><small>${facts.join(' · ')}</small></span><strong class="${value<0?'loss':'green'}">${money(value)}</strong>${i('right',16)}</button>`
+  return `<button class="entry" data-a="event" data-id="${e.id}">${stamp('didi','tangerine')}<span class="log"><b>${name}</b><small>${facts.join(' · ')}</small>${pay.known?`<small class="pay-tags">Efectivo ${money(pay.cash)} · Tarjeta ${money(pay.card)}</small>`:''}</span><strong class="${value<0?'loss':'green'}">${money(value)}</strong>${i('right',16)}</button>`
  }).join('')
 }
 function driveHome(){
  const entries=driveList(drivePeriod('week',today())),t=driveStats(entries)
  return `<section class="drive-home">
  <button class="drive-shortcut" data-a="didi">${stamp('didi','tangerine')}<span><b>DiDi <span class="week-label">· Esta semana</span></b>
- <small>${entries.length?`<strong class="${t.net<0?'loss':''}">${money(t.net)}</strong> netos · ${countText(t)}`:'Consulta tus ganancias'}</small></span>${i('right',17)}</button>
+ <small>${entries.length?`<strong class="${t.net<0?'loss':''}">${money(t.net)}</strong> netos · ${countText(t)}`:'Consulta tus ganancias'}</small>${entries.length&&t.pay.hasData?`<small class="drive-home-pay">Efectivo <strong>${money(t.pay.cash)}</strong> · Tarjeta <strong class="${t.pay.card<0?'loss':''}">${money(t.pay.card)}</strong></small>`:''}</span>${i('right',17)}</button>
  ${btn('addDrive','Jornada','plus','drive-add')}</section>`
 }
 function drivePage(){
@@ -242,6 +289,7 @@ function drivePage(){
  ${[['trips','Por viaje',countText(t)],['hours','Por hora',t.minutes?hhmm(Math.round(t.minutes))+(t.partial.hours?'*':''):measure('hours',' h')],['km','Por km',measure('km',' km')]].map(([k,title,n])=>`<div class="row drive-rate"><span>${title}<small>${n}</small></span><strong class="${t.net<0&&driveRate(t,k)!=='—'?'loss':''}">${driveRate(t,k)}</strong></div>`).join('')}
  ${data&&Object.keys(t.partial).length?`<p class="hint">Para ver cada promedio, anota ese dato en todas las jornadas.${partial?' * Total parcial.':''}</p>`:''}
  </div></section>
+ ${data?drivePaymentCard(t):''}
  ${driveInsights(list)}
  ${data?`<div class="drive-details"><section class="card">${heading('wallet','Desglose del periodo','gold')}${driveBreakdown(t)}</section>
  <section class="card history"><div class="row">${heading('history','Movimientos','stone')}${btn('csvDrive','CSV','download','link')}</div>${driveEntries(list)}</section></div>`:
@@ -249,8 +297,10 @@ function drivePage(){
  ${hasOther&&!all?btn('driveRange','Ver todas','','soft','all'):btn('addDrive','Registrar jornada','plus','soft')}</section>`}`
 }
 function driveDetail(e){
- const d=e.drive,t=driveStats([e]),facts=[nice(e.day,true),d.scan&&!d.trips?'Sin conteo':tripsText(d.trips),d.hours?hhmm(Math.round(d.hours*60/100)):'',d.km?(d.scan?.estimatedKm?'≈ ':'')+fmt.format(d.km/100)+' km':''].filter(Boolean)
- openSheet(esc(e.name),`<p class="hint">${facts.join(' · ')}</p><div class="box drive-box">${driveBreakdown(t,d.scan)}</div>
+ const d=e.drive,t=driveStats([e]),pay=drivePayment(e),facts=[nice(e.day,true),d.scan&&!d.trips?'Sin conteo':tripsText(d.trips),d.hours?hhmm(Math.round(d.hours*60/100)):'',d.km?(d.scan?.estimatedKm?'≈ ':'')+fmt.format(d.km/100)+' km':''].filter(Boolean)
+ openSheet(esc(e.name),`<p class="hint">${facts.join(' · ')}</p>
+ ${pay.known?`<div class="pay-mini"><div class="pay-mini-item"><span>${i('cash',18)}Efectivo</span><strong class="${pay.cash<0?'loss':''}">${money(pay.cash)}</strong></div><div class="pay-mini-item"><span>${i('card',18)}Tarjeta</span><strong class="${pay.card<0?'loss':''}">${money(pay.card)}</strong></div></div>`:''}
+ <div class="box drive-box">${driveBreakdown(t,d.scan)}</div>
  ${d.scan?reportBox(d.scan):''}
  ${e.goal?pair('Meta',esc(goal(e.goal).name)):''}
  ${btn('editDrive','Editar jornada','edit','primary full',e.id)}
@@ -258,16 +308,16 @@ function driveDetail(e){
 }
 function driveExport(){
  const p=drivePeriod(driveRange,driveAnchor||today()),records=driveList(p)
- const rows=[['Fecha','Tipo','Viajes','Horas','Km',...Object.values(driveFields),'Ingresos','Gastos y descuentos','Neto','A metas','A disponible','Litros','Precio por litro','Origen','Neto de captura','Efectivo de captura','En línea de captura','Duración (min)','Encuentro y destino (min)','Km estimados']]
+ const rows=[['Fecha','Tipo','Viajes','Horas','Km',...Object.values(driveFields),'Ingresos','Gastos y descuentos','Neto','A metas','A disponible','Ganancia en efectivo','Ganancia por tarjeta','Litros','Precio por litro','Origen','Neto de captura','Efectivo de captura','En línea de captura','Duración (min)','Encuentro y destino (min)','Km estimados']]
  const decimal=n=>(n/100).toFixed(2)
  for(const e of records){
   if(forDrive(e)){
    const col=e.kind==='fuel'?'fuel':'other'
-   rows.push([e.day,spendKinds[e.kind].label,'','','',...Object.keys(driveFields).map(k=>decimal(k===col?e.amount:0)),'0.00',decimal(e.amount),decimal(-e.amount),'0.00',decimal(-e.amount),e.ml?e.ml/1000:'',e.ml?decimal(Math.round(e.amount*1000/e.ml)):'',...Array(7).fill('')])
+   rows.push([e.day,spendKinds[e.kind].label,'','','',...Object.keys(driveFields).map(k=>decimal(k===col?e.amount:0)),'0.00',decimal(e.amount),decimal(-e.amount),'0.00',decimal(-e.amount),'','',e.ml?e.ml/1000:'',e.ml?decimal(Math.round(e.amount*1000/e.ml)):'',...Array(7).fill('')])
    continue
   }
-  const d=e.drive
-  rows.push([e.day,'Jornada',d.trips,d.hours?decimal(d.hours):'',d.km?decimal(d.km):'',...Object.keys(driveFields).map(k=>decimal(d[k])),...([e.amount,e.cost,e.amount-e.cost,e.put,e.amount-e.cost-e.put].map(decimal)),'','',d.scan?'Captura':'Manual',...[d.scan?.net,d.scan?.cash,d.scan?.online].map(v=>v==null?'':decimal(v)),d.scan?.minutes??'',d.scan?.active??'',d.scan?.estimatedKm?'Sí':''])
+  const d=e.drive,pay=drivePayment(e)
+  rows.push([e.day,'Jornada',d.trips,d.hours?decimal(d.hours):'',d.km?decimal(d.km):'',...Object.keys(driveFields).map(k=>decimal(d[k])),...([e.amount,e.cost,e.amount-e.cost,e.put,e.amount-e.cost-e.put].map(decimal)),pay.known?decimal(pay.cash):'',pay.known?decimal(pay.card):'','','',d.scan?'Captura':'Manual',...[d.scan?.net,d.scan?.cash,d.scan?.online].map(v=>v==null?'':decimal(v)),d.scan?.minutes??'',d.scan?.active??'',d.scan?.estimatedKm?'Sí':''])
  }
  const blob=new Blob(['\ufeff'+rows.map(r=>r.join(',')).join('\r\n')+'\r\n'],{type:'text/csv;charset=utf-8'})
  downloadFile(blob,'DiDi-'+(p.start||'todo')+'.csv')
@@ -426,7 +476,7 @@ function guardScan(info,check,amount){
 const hhmm=n=>Math.floor(n/60)+' h '+String(n%60).padStart(2,'0')+' min'
 const hourName=n=>String(n).padStart(2,'0')+':00'
 function reportBox(report){
- const metrics=[['Efectivo','cash'],['En línea','online'],['Reembolso','refund'],['Otro ajuste','other'],['Por kilómetro','perKm'],['Por solicitud','perTrip'],['Por hora','perHour']]
+ const metrics=[['Efectivo','cash'],['Tarjeta / en línea','online'],['Reembolso','refund'],['Otro ajuste','other'],['Por kilómetro','perKm'],['Por solicitud','perTrip'],['Por hora','perHour']]
  return `<details class="drive-more scan-original"><summary>Datos de la captura ${i('down',18)}</summary><div class="drive-more-body">
  ${pair('Neto de DiDi',money(report.net))}
  ${metrics.filter(([label,k])=>report[k]!=null&&(!['refund','other'].includes(k)||report[k])).map(([label,k])=>pair(label,money(report[k]))).join('')}
@@ -474,7 +524,7 @@ function driveSheet(old,scan){
  const unitField=(k,label,ph)=>`<label class="field">${label}<input type="text" id="d-${k}" inputmode="decimal" autocomplete="off" maxlength="7" value="${val(k)}" placeholder="${ph}"></label>`
  const opt=(key,legend,content,opened)=>`<details class="drive-more" id="${key}" ${opened?'open':''}><summary>${legend}${i('down',18)}</summary><div class="drive-more-body">${content}</div></details>`
  const canSave=s.goals.some(g=>g.id===old?.goal||t.byGoal[g.id]<g.target)
- let isSplit=!!base.split
+ let isSplit=info?false:(old?!!base.split:true)
  const initName=old?.name!=='DiDi · Resumen diario'&&old?.name.startsWith('DiDi · ')?old.name.slice('DiDi · '.length):''
  openSheet(scan?'Revisa tu jornada':old?'Editar jornada de DiDi':'Nueva jornada de DiDi',`
  ${scan?`<div class="scan-head">${i('scan',20)}<span>${info.images===2?'2 capturas · 1 jornada':'Resumen diario'} · Solo en tu dispositivo</span></div>`:''}
@@ -489,13 +539,14 @@ function driveSheet(old,scan){
  <label class="field">Viajes<input id="d-trips" type="text" maxlength="4" inputmode="numeric" value="${base.trips??1}" placeholder="Sin dato" autocomplete="off"></label></div>
  <p class="hint" id="d-warning" hidden></p>
  ${scan?'<div id="scanClash" hidden></div>':''}
- <div class="seg drive-method" ${info?'hidden':''} role="group" aria-label="Captura de tarifas"><button type="button" id="d-simple">Total de viajes</button><button type="button" id="d-split">Por método de pago</button></div>
+ <div class="seg drive-method" ${info?'hidden':''} role="group" aria-label="Captura de tarifas"><button type="button" id="d-split">Efectivo y tarjeta</button><button type="button" id="d-simple">Solo total</button></div>
  <div id="d-single" class="${info?'drive-two':''}">${cashField('fare',info?.netOnly?'Neto recibido':info?'Viajes antes de impuestos':'Cobro por viajes')}${info?cashField('tax',info.inferred?'Retención estimada':'Impuestos'):''}</div>
+ ${info?`<div class="drive-two">${field('d-scan-cash','Efectivo',info.cash!=null?dec(info.cash):'','0.00')}<label class="field"><span>Tarjeta / en línea</span><span class="price"><span>$</span><input type="text" inputmode="text" id="d-scan-online" value="${esc(info.online!=null?dec(info.online):'')}" placeholder="Ej. 250 o -40" autocomplete="off" maxlength="13"></span></label></div><p class="hint" id="scanPayWarn" hidden></p>`:''}
  <div id="d-dual" class="drive-two">${cashField('cash')}${cashField('app')}</div>
   ${info?`<p class="hint">Los impuestos se anotan en positivo. El saldo en línea ya está incluido.</p>
  ${reportBox(info)}
  <div id="scanDiff" class="scan-diff" hidden><p id="scanDiffMsg"></p>
- <label><input type="checkbox" id="scanOverride"> Revisé la diferencia y quiero guardar mis importes.</label></div>`:'<p class="hint">Registra un viaje o el turno completo. Si ya contaste el efectivo, no lo sumes de nuevo.</p>'}
+ <label><input type="checkbox" id="scanOverride"> Revisé la diferencia y quiero guardar mis importes.</label></div>`:'<p class="hint" id="d-method-hint">Anota lo cobrado en efectivo y por tarjeta (en la app). Si ya contaste el efectivo, no lo sumes de nuevo.</p>'}
  <div class="drive-two">${cashField('fuel')}${cashField('fee','Comisión de DiDi')}</div>
  <p class="hint">${info?'Agrega una comisión solo si la pagaste por separado.':'Deja en cero las comisiones y retenciones que DiDi ya haya descontado.'}</p>
  ${opt('d-extra','Propinas, bonos y otros gastos',`
@@ -521,6 +572,10 @@ function driveSheet(old,scan){
   if(info){
    if(amount-drive.tax-drive.fee!==info.net&&!$('#scanOverride').checked)throw Error('Revisa la diferencia con el neto leído y confirma tus importes antes de guardar.')
    drive.scan=clone(info)
+   const rawCash=$('#d-scan-cash').value.trim(),rawOnline=$('#d-scan-online').value.trim()
+   if(!rawCash&&!rawOnline){delete drive.scan.cash;delete drive.scan.online}
+   else if(!rawCash||!rawOnline)throw Error('Completa tanto Efectivo como Tarjeta / en línea, o deja ambos vacíos.')
+   else{drive.scan.cash=signedCents(rawCash);drive.scan.online=signedCents(rawOnline)}
    drive.scan.estimatedKm=drive.km>0&&$('#d-km').dataset.estimate==='yes'&&drive.km===kmGuess
   }
   if(drive.hours>2400)throw Error('Una jornada puede durar hasta 24 horas.')
@@ -585,6 +640,14 @@ function driveSheet(old,scan){
     if($('#scanDiff').dataset.net!==String(readNet))$('#scanOverride').checked=false
     $('#scanDiff').dataset.net=String(readNet)
     $('#scanDiffMsg').textContent='El desglose da '+money(readNet)+' antes de gasolina, casetas y otros gastos. DiDi muestra '+money(info.net)+'. Revisa los importes.'
+    const warnEl=$('#scanPayWarn'),rc=$('#d-scan-cash').value.trim(),ro=$('#d-scan-online').value.trim()
+    if(rc&&ro){
+     try{
+      const sc=signedCents(rc),so=signedCents(ro)
+      if(sc+so!==readNet){warnEl.textContent='Efectivo + Tarjeta ('+money(sc+so)+') no coincide con el neto de DiDi ('+money(readNet)+'). Revisa los importes si hubo un error de lectura.';warnEl.hidden=false}
+      else warnEl.hidden=true
+     }catch{warnEl.hidden=true}
+    }else warnEl.hidden=true
    }
    $('#d-income').textContent=money(amount);$('#d-cost').textContent=money(cost)
    $('#d-net').textContent=money(net);$('#d-net').classList.toggle('loss',net<0)
@@ -608,11 +671,13 @@ function driveSheet(old,scan){
  function method(v){
   isSplit=v;$('#d-single').hidden=v;$('#d-dual').hidden=!v
   $('#d-simple').setAttribute('aria-pressed',String(!v));$('#d-split').setAttribute('aria-pressed',String(v))
+  if(!info&&$('#d-method-hint'))$('#d-method-hint').textContent=v?'Anota lo cobrado en efectivo y por tarjeta (en la app). Si ya contaste el efectivo, no lo sumes de nuevo.':'Registra un viaje o el turno completo sin separar efectivo y tarjeta.'
   live()
  }
  $('#d-simple').onclick=()=>method(false);$('#d-split').onclick=()=>method(true)
  $('#d-date').onchange=warn
  for(const k of Object.keys(driveFields))$('#d-'+k).oninput=live
+ if(info){$('#d-scan-cash').oninput=live;$('#d-scan-online').oninput=live}
  if(canSave){
   $('#dest').onchange=()=>{pct=null;$('#d-put').value='0';live()}
   $('#d-put').oninput=()=>{pct=null;live()}
