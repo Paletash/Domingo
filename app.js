@@ -35,7 +35,7 @@ function totals(s) {
   for(const e of s.events) {
     if(e.type==='income'||e.type==='sunday'||e.type==='didi') {cash+=e.amount-e.cost-e.put; income+=e.amount;spent+=e.cost; if(e.type==='sunday')gas+=e.cost; if(e.type==='didi')driveGas+=e.drive.fuel}
     else if(e.type==='expense') {cash-=e.amount;spent+=e.amount}
-    else if(e.type==='released') cash+=e.amount
+    else if(e.type==='released'||e.type==='seed') cash+=e.amount
     else if(e.type==='move') cash-=e.put
     if(e.goal) byGoal[e.goal]+=e.put
     saved+=e.put
@@ -49,6 +49,9 @@ function validate(s,today) {
   const id=v=>typeof v==='string'&&/^[a-zA-Z0-9-]{4,60}$/.test(v)
   const label=v=>typeof v==='string'&&v.trim()&&v.length<=70
   check(s.version===1&&amount(s.payment)&&s.payment<=49999999999&&amount(s.gas,0)&&Array.isArray(s.goals)&&Array.isArray(s.events))
+  if(s.didiDayGoal!==undefined)check(amount(s.didiDayGoal,0))
+  if(s.didiWeekGoal!==undefined)check(amount(s.didiWeekGoal,0))
+  if(s.useDidiForecast!==undefined)check(typeof s.useDidiForecast==='boolean')
   const ids=new Set(),paid=new Set()
   for(let g of s.goals) {
     check(id(g.id)&&!ids.has(g.id)&&label(g.name)&&amount(g.target)&&Number.isInteger(g.icon)&&g.icon>=0&&g.icon<6&&Number.isInteger(g.rate)&&g.rate>=0&&g.rate<=100)
@@ -69,7 +72,7 @@ function validate(s,today) {
         check(e.scope!=='sunday'||(e.kind==='fuel'&&date(e.day).getDay()===0))
         check(e.ml===undefined||(e.kind==='fuel'&&amount(e.ml)&&e.ml<1e9))
       }
-    } else if(e.type==='released')check(e.put===0)
+    } else if(e.type==='released'||e.type==='seed')check(e.put===0)
     else if(e.type==='move')check(Math.abs(e.put)===e.amount)
     else check(e.type==='opening'&&e.put===e.amount)
     if(e.type==='sunday') {
@@ -86,13 +89,29 @@ function validate(s,today) {
   }
   return s
 }
-function forecast(s,today,remaining,rate) {
-  const start=s.events.some(e=>e.type==='sunday'&&e.day===today)?add(today,7):sunday(today)
-  const weekly=Math.max(0,Math.round((s.payment*2-s.gas)*rate/100))
-  if(remaining<=0)return {count:0,weekly,day:today}
-  if(!weekly)return {count:null,weekly,day:null}
+function didiWeeklyAverage(s,todayStr) {
+  const cutoff=add(todayStr,-55),weeks=new Map()
+  for(const e of s.events){
+    const isDidi=e.type==='didi'||(e.type==='expense'&&e.scope==='didi')
+    if(!isDidi||e.day<cutoff||e.day>todayStr)continue
+    const wk=add(e.day,-((date(e.day).getDay()+6)%7))
+    weeks.set(wk,(weeks.get(wk)||0)+(e.type==='expense'?-e.amount:e.amount-e.cost))
+  }
+  const count=weeks.size
+  if(!count)return {weekly:0,weeks:0}
+  let sum=0
+  for(const v of weeks.values())sum+=v
+  return {weekly:Math.max(0,Math.round(sum/count)),weeks:count}
+}
+function forecast(s,todayStr,remaining,rate,useDidi=!!s.useDidiForecast) {
+  const start=s.events.some(e=>e.type==='sunday'&&e.day===todayStr)?add(todayStr,7):sunday(todayStr)
+  const sunBase=Math.max(0,s.payment*2-s.gas)
+  const didiAvg=useDidi?didiWeeklyAverage(s,todayStr):{weekly:0,weeks:0}
+  const weekly=Math.max(0,Math.round((sunBase+didiAvg.weekly)*rate/100))
+  if(remaining<=0)return {count:0,weekly,day:todayStr,didiWeekly:didiAvg.weekly,didiWeeks:didiAvg.weeks}
+  if(!weekly)return {count:null,weekly,day:null,didiWeekly:didiAvg.weekly,didiWeeks:didiAvg.weeks}
   const count=Math.ceil(remaining/weekly)
-  return {weekly,count,day:count<=5200?add(start,7*(count-1)):null}
+  return {weekly,count,day:count<=5200?add(start,7*(count-1)):null,didiWeekly:didiAvg.weekly,didiWeeks:didiAvg.weeks}
 }
 
 const paths = {
@@ -123,6 +142,12 @@ delete:'M3 6h18M9 6V3h6v3M6 6l1 15h10l1-15m-7 5v5m3-5v5',
 chart:'M4 20V5m0 15h17M8 16v-3m5 3V8m5 8V4',
 cash:'M3 6h18v12H3ZM15 12a3 3 0 1 1-6 0 3 3 0 0 1 6 0M6.5 9.5h.01M17.5 14.5h.01',
 card:'M3 6q0-2 2-2h14q2 0 2 2v12q0 2-2 2H5q-2 0-2-2ZM3 10h18M7 15h4',
+eye:'M2 12s3.6-7 10-7 10 7 10 7-3.6 7-10 7S2 12 2 12Zm10-3a3 3 0 1 0 0 6 3 3 0 0 0 0-6',
+eyeOff:'M3 3l18 18M10.6 10.6a3 3 0 0 0 4.2 4.2M9.9 5.2A10.7 10.7 0 0 1 12 5c6.4 0 10 7 10 7a18 18 0 0 1-3.4 4.4M6.6 6.6A17.8 17.8 0 0 0 2 12s3.6 7 10 7a10.4 10.4 0 0 0 4.8-1.2',
+moon:'M20 14.5A8 8 0 1 1 9.5 4a6.5 6.5 0 0 0 10.5 10.5Z',
+search:'M11 4a7 7 0 1 0 0 14 7 7 0 0 0 0-14Zm10 17-4.4-4.4',
+target:'M12 3a9 9 0 1 0 0 18 9 9 0 0 0 0-18Zm0 4a5 5 0 1 0 0 10 5 5 0 0 0 0-10Zm0 4a1 1 0 1 0 0 2 1 1 0 0 0 0-2',
+shield:'M12 3l7 3v6c0 4.5-3 7.7-7 9-4-1.3-7-4.5-7-9V6l7-3Zm-2.5 9.2 1.8 1.8 3.7-4',
 pig:'M7 6c3-2 7-2 10 0l4-2-1 5 2 2v5h-3l-2 4h-3v-2H9v2H6l-1-4C1 14 2 9 7 6M4 10Q1 11 1 8m14 2h1m-8-2h3'
 }
 function i(name,n=20){return '<svg aria-hidden="true" width="'+n+'" height="'+n+'" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round"><path d="'+paths[name]+'"/></svg>'}
@@ -132,7 +157,38 @@ function i(name,n=20){return '<svg aria-hidden="true" width="'+n+'" height="'+n+
 const $=s=>document.querySelector(s), main=$('#main'), dialog=$('#dialog'), form=$('#form')
 const fmt=new Intl.NumberFormat('es-MX',{minimumFractionDigits:0,maximumFractionDigits:2})
 const withCents=new Intl.NumberFormat('es-MX',{minimumFractionDigits:2,maximumFractionDigits:2})
-const money=n=>(n<0?'−':'')+'$'+(n%100?withCents:fmt).format(Math.abs(n)/100)
+const themeKey='domingo-theme',privacyKey='domingo-privacy',backupKey='domingo-backup'
+let themeMode='auto',privacyOn=false
+try{const tm=localStorage.getItem(themeKey);if(['auto','light','dark'].includes(tm))themeMode=tm}catch{}
+try{privacyOn=localStorage.getItem(privacyKey)==='1'}catch{}
+function resolvedTheme(){
+ return themeMode==='dark'||(themeMode==='auto'&&!!window.matchMedia?.('(prefers-color-scheme: dark)').matches)?'dark':'light'
+}
+function applyTheme(){
+ document.documentElement.dataset.theme=themeMode
+ const meta=$('#themeColor')
+ if(meta)meta.content=resolvedTheme()==='dark'?'#131d19':'#ffffff'
+}
+function loadBackupMeta(){
+ try{const v=JSON.parse(localStorage.getItem(backupKey)||'{}');return {at:typeof v.at==='string'?v.at:'',count:Number.isInteger(v.count)?v.count:0,snoozedUntil:typeof v.snoozedUntil==='string'?v.snoozedUntil:''}}catch{return {at:'',count:0,snoozedUntil:''}}
+}
+function saveBackupMeta(v){try{localStorage.setItem(backupKey,JSON.stringify(v))}catch{}}
+function markBackedUp(){saveBackupMeta({at:today(),count:s.events.length,snoozedUntil:''})}
+function snoozeBackup(){const m=loadBackupMeta();m.snoozedUntil=add(today(),7);saveBackupMeta(m)}
+function daysBetween(a,b){return Math.round((date(b)-date(a))/86400000)}
+function needsBackup(){
+ if(s.events.length<10)return false
+ const m=loadBackupMeta()
+ if(m.snoozedUntil&&today()<m.snoozedUntil)return false
+ if(!m.at)return true
+ return daysBetween(m.at,today())>=14||s.events.length-(m.count||0)>=15
+}
+function backupBanner(){
+ if(!needsBackup())return ''
+ const m=loadBackupMeta()
+ return `<section class="card backup-banner">${stamp('shield','gold')}<div class="backup-copy"><b>Respalda tus datos</b><small>${m.at?'Último respaldo: '+nice(m.at,true):'Aún no has exportado una copia de tus registros.'}</small></div><div class="backup-actions">${btn('export','Exportar','','soft')}${btn('snoozeBackup','Luego','','plain')}</div></section>`
+}
+const money=n=>privacyOn?'••••':(n<0?'−':'')+'$'+(n%100?withCents:fmt).format(Math.abs(n)/100)
 const dec=n=>String(n/100),today=()=>key(new Date())
 const nice=(k,full=false)=>date(k).toLocaleDateString('es-MX',{day:'numeric',month:'short',...(full||k.slice(0,4)!==today().slice(0,4)?{year:'numeric'}:{})}).replace(/\./g,'')
 const uid=()=>globalThis.crypto?.randomUUID?.() || [Date.now().toString(36),Math.random().toString(36).slice(2)].join('-')
@@ -266,6 +322,28 @@ function driveHome(){
  <small>${entries.length?`<strong class="${t.net<0?'loss':''}">${money(t.net)}</strong> netos · ${countText(t)}`:'Consulta tus ganancias'}</small>${entries.length&&t.pay.hasData?`<small class="drive-home-pay">Efectivo <strong>${money(t.pay.cash)}</strong> · Tarjeta <strong class="${t.pay.card<0?'loss':''}">${money(t.pay.card)}</strong></small>`:''}</span>${i('right',17)}</button>
  ${btn('addDrive','Jornada','plus','drive-add')}</section>`
 }
+function driveTargetCard(t){
+ if(driveRange!=='day'&&driveRange!=='week')return ''
+ const target=driveRange==='day'?(s.didiDayGoal||0):(s.didiWeekGoal||0)
+ const label=driveRange==='day'?'Meta del día':'Meta de la semana'
+ if(!target)return `<div class="drive-goal-cta">${btn('driveGoals','Definir meta diaria o semanal','target','plain full')}</div>`
+ const pct=Math.max(0,Math.min(100,Math.floor(t.net*100/target)))
+ const done=t.net>=target
+ const status=done?'¡Meta alcanzada!'+(t.net>target?' (+'+money(t.net-target)+')':''):money(t.net)+' de '+money(target)+' · Faltan '+money(target-t.net)
+ return `<section class="card drive-target"><div class="row">${heading('target',label,'tangerine')}${btn('driveGoals','Editar','edit','link')}</div>
+ <div class="progress"><span style="width:${pct}%"></span></div>
+ <div class="row sub"><span>${status}</span><b>${pct}%</b></div></section>`
+}
+function driveGoalsSheet(){
+ openSheet('Metas de DiDi',`<p class="hint">Define tu objetivo de ganancia neta diaria o semanal. Deja en 0 para ocultar la barra.</p>
+ ${field('didiDayGoal','Meta neta diaria',dec(s.didiDayGoal||0),'0')}
+ ${field('didiWeekGoal','Meta neta semanal',dec(s.didiWeekGoal||0),'0')}`,'Guardar metas',()=>{
+  const n=clone(s)
+  n.didiDayGoal=amt('didiDayGoal')
+  n.didiWeekGoal=amt('didiWeekGoal')
+  save(n,'Metas de DiDi guardadas')
+ })
+}
 function drivePage(){
  const p=drivePeriod(driveRange,driveAnchor||today()),list=driveList(p),t=driveStats(list)
  const data=!!list.length,all=driveRange==='all'
@@ -289,6 +367,7 @@ function drivePage(){
  ${[['trips','Por viaje',countText(t)],['hours','Por hora',t.minutes?hhmm(Math.round(t.minutes))+(t.partial.hours?'*':''):measure('hours',' h')],['km','Por km',measure('km',' km')]].map(([k,title,n])=>`<div class="row drive-rate"><span>${title}<small>${n}</small></span><strong class="${t.net<0&&driveRate(t,k)!=='—'?'loss':''}">${driveRate(t,k)}</strong></div>`).join('')}
  ${data&&Object.keys(t.partial).length?`<p class="hint">Para ver cada promedio, anota ese dato en todas las jornadas.${partial?' * Total parcial.':''}</p>`:''}
  </div></section>
+ ${driveTargetCard(t)}
  ${data?drivePaymentCard(t):''}
  ${driveInsights(list)}
  ${data?`<div class="drive-details"><section class="card">${heading('wallet','Desglose del periodo','gold')}${driveBreakdown(t)}</section>
@@ -506,9 +585,11 @@ function driveInsights(list){
  const ranked=[...hrs.values()].map(v=>({...v,value:Math.round(v.total/v.n)})).sort((a,b)=>b.value-a.value)
  const dates=[...days].sort((a,b)=>b[0].localeCompare(a[0])).slice(0,7)
  if(!ranked.length&&dates.length<2)return ''
+ const topDay=dates.length?Math.max(1,...dates.map(([,v])=>Math.abs(v))):1
+ const avgDay=dates.length?Math.round(dates.reduce((a,[,v])=>a+v,0)/dates.length):0
  return `<section class="card insights">${heading('chart','Comparativo de DiDi','tangerine')}
  ${ranked.length?`<div class="best-hour">${pair('Mejor hora · '+hourName(ranked[0].hour),money(ranked[0].value))}<p class="hint">${valid>1?'Promedio por franja horaria según las gráficas disponibles.':'Según la gráfica de DiDi.'} Antes de tus gastos personales y de manejo.</p></div>`:''}
- ${dates.length>=2?`<details class="drive-more"><summary>Neto por día · ${dates.length} días recientes ${i('down',18)}</summary><div class="drive-more-body">${dates.map(([day,val])=>pair(nice(day,true),money(val))).join('')}<p class="hint">Incluye los gastos de manejo registrados en DiDi.</p></div></details>`:''}</section>`
+ ${dates.length>=2?`<div class="daily-bars"><div class="row daily-head"><b>Neto por día (${dates.length} días)</b><small>Promedio ${money(avgDay)}/día</small></div><div class="scan-hourly daily-chart">${dates.map(([day,val])=>`<div><span>${nice(day)}</span><span class="scan-track"><span class="${val<0?'negative':''}" style="width:${Math.abs(val)*100/topDay}%"></span></span><b class="${val<0?'loss':''}">${money(val)}</b></div>`).join('')}</div><p class="hint">Incluye los gastos de manejo registrados en DiDi.</p></div>`:''}</section>`
 }
 
 
@@ -565,7 +646,9 @@ function driveSheet(old,scan){
   const day=$('#d-date').value
   if(!day||key(date(day))!==day||day>today())throw Error('Elige la fecha de hoy o una fecha anterior.')
   const trips=$('#d-trips').value.trim()||(info?'0':'')
-  if(scan&&conflict(day))throw Error('Ya existe una jornada de esa fecha. Revísala antes de importar el total diario.')
+  const existing=scan?conflict(day):null
+  const replaceTarget=existing&&$('#scanReplace')?.checked?existing:null
+  if(existing&&!replaceTarget)throw Error('Ya existe una jornada de esa fecha. Marca «Reemplazar esa jornada» o revisa la guardada.')
   if(!/^\d{1,4}$/.test(trips))throw Error('Escribe el número de viajes sin decimales.')
   const {drive,amount,cost}=readDrive()
   drive.trips=Number(trips);drive.hours=readDecimal('hours','Horas');drive.km=readDecimal('km','Kilómetros')
@@ -587,13 +670,14 @@ function driveSheet(old,scan){
   if(put>Math.max(0,amount-cost))throw Error('El apartado supera la ganancia neta de esta jornada.')
   if(dest&&put>remaining(dest))throw Error('El apartado supera lo que falta para tu meta.')
   const note=$('#concept').value.trim()
-  const e={type:'didi',id:old?.id||uid(),day,name:note?'DiDi · '+note:info?'DiDi · Resumen diario':'Jornada de DiDi',amount,cost,put,goal:put?dest:null,drive}
+  const e={type:'didi',id:old?.id||replaceTarget?.id||uid(),day,name:note?'DiDi · '+note:info?'DiDi · Resumen diario':'Jornada de DiDi',amount,cost,put,goal:put?dest:null,drive}
   const n=clone(s)
   if(old)n.events[n.events.findIndex(v=>v.id===old.id)]=e
+  else if(replaceTarget)n.events[n.events.findIndex(v=>v.id===replaceTarget.id)]=e
   else n.events.push(e)
   const prev=driveAnchor
   if(page==='didi'&&(day<active.start||day>active.end))driveAnchor=day
-  try{save(n,old?'Jornada actualizada':'Jornada guardada · Neto '+money(amount-cost))}
+  try{save(n,old?'Jornada actualizada':replaceTarget?'Jornada reemplazada · Neto '+money(amount-cost):'Jornada guardada · Neto '+money(amount-cost))}
   catch(err){driveAnchor=prev;throw err}
  })
  function readDecimal(k,title){
@@ -609,7 +693,9 @@ function driveSheet(old,scan){
   }
   return {drive,amount:driveSum(drive,driveIncome),cost:driveSum(drive,driveCosts)}
  }
- function remaining(id){return goal(id).target-t.byGoal[id]+(old?.goal===id?old.put:0)}
+ function replacingEvent(){return scan&&$('#scanReplace')?.checked?conflict($('#d-date').value):null}
+ function prevEvent(){return old||replacingEvent()}
+ function remaining(id){const p=prevEvent();return goal(id).target-t.byGoal[id]+(p?.goal===id?p.put:0)}
  function warn(){
   const day=$('#d-date').value,other=s.events.filter(e=>e.day===day&&e.id!==old?.id)
   const messages=[]
@@ -620,9 +706,23 @@ function driveSheet(old,scan){
   if(scan){
    const duplicate=conflict(day)
    const box=$('#scanClash')
+   const submitBtn=form.querySelector('.go')
    box.hidden=!duplicate
-   box.innerHTML=duplicate?`<p>Ya hay una jornada en esta fecha. Para evitar duplicar tus ganancias, revisa la que guardaste.</p>${btn('event','Ver jornada guardada','didi','white full',duplicate.id)}`:''
-   form.querySelector('.go').disabled=!!duplicate
+   if(duplicate){
+    box.innerHTML=`<p>Ya hay una jornada el ${nice(duplicate.day,true)} (neto ${money(duplicate.amount-duplicate.cost)}).</p><label class="clash-replace"><input type="checkbox" id="scanReplace"> Reemplazar esa jornada con esta captura</label>${btn('event','Ver jornada guardada','didi','white full',duplicate.id)}`
+    submitBtn.disabled=true
+    submitBtn.textContent='Confirmar y guardar'
+    $('#scanReplace').onchange=()=>{
+     const on=$('#scanReplace').checked
+     submitBtn.disabled=!on
+     submitBtn.textContent=on?'Reemplazar y guardar':'Confirmar y guardar'
+     live()
+    }
+   }else{
+    box.innerHTML=''
+    submitBtn.disabled=false
+    submitBtn.textContent='Confirmar y guardar'
+   }
   }
   $('#d-warning').textContent=messages.join(' ');$('#d-warning').hidden=!messages.length
  }
@@ -662,8 +762,8 @@ function driveSheet(old,scan){
    for(const b of form.querySelectorAll('[data-pct]'))b.setAttribute('aria-pressed',String(pct===Number(b.dataset.pct)))
   }
   try{
-   const put=dest?readDecimal('put','Apartado'):0
-   const available=net-put-(old?old.amount-old.cost-old.put:0)
+   const put=dest?readDecimal('put','Apartado'):0,prevEv=prevEvent()
+   const available=net-put-(prevEv?prevEv.amount-prevEv.cost-prevEv.put:0)
    $('#d-available').textContent=money(available)
    $('#d-available').classList.toggle('loss',available<0)
   }catch{$('#d-available').textContent='—'}
@@ -717,7 +817,7 @@ function save(next,msg){
  localStorage.setItem(storage,str)
  last=str;s=next;dialog.close();reset();render();toast(msg)
 }
-function tab(next){page=next;historyMonth='';dialog.close();render();window.scrollTo(0,0)}
+function tab(next){page=next;historyMonth='';historyQuery='';historyFilter='all';dialog.close();render();window.scrollTo(0,0)}
 function btn(a,txt,ic='',cl='primary',id=''){
  return `<button type="button" class="${cl}" data-a="${a}" data-id="${id}">${ic?i(ic):''}${txt}</button>`
 }
@@ -751,11 +851,13 @@ function updateNet(){
   const {net}=breakdown(draft.unit,draft.mask,cents(draft.gas));area.textContent=money(net);area.classList.toggle('loss',net<0)
  }catch{area.textContent='—'}
 }
-function planText(g,saved,short=false){
- const f=forecast(s,today(),g.target-saved,g.rate)
+function planText(g,saved,short=false,useDidi=!!s.useDidiForecast){
+ const f=forecast(s,today(),g.target-saved,g.rate,useDidi)
  if(!f.count&&f.count!==0)return 'Sin aporte semanal previsto'
  if(f.count===0)return '¡Meta alcanzada!'
- return (short?'':money(f.weekly)+' por domingo · ')+fmt.format(f.count)+(f.count===1?' domingo':' domingos')+(f.day?' · '+nice(f.day,true):'')
+ const unit=f.didiWeeks>0?(f.count===1?' semana':' semanas'):(f.count===1?' domingo':' domingos')
+ const perLabel=f.didiWeeks>0?' por semana':' por domingo'
+ return (short?'':money(f.weekly)+perLabel+' · ')+fmt.format(f.count)+unit+(f.day?' · '+nice(f.day,true):'')
 }
 function goalCard(g,t){
  const val=t.byGoal[g.id],pct=val===g.target?100:Math.floor(val/g.target*100)
@@ -769,7 +871,7 @@ function goalsPanel(t,all=false){
  return `<section class="card goals"><div class="row">${heading('goals','Mis metas')}${has?btn('new','Nueva','plus','link'):''}</div>
  ${has?`<div class="goal-list">${s.goals.slice(0,all?undefined:2).map(g=>goalCard(g,t)).join('')}</div>
  ${!all&&s.goals.length>2?btn('goals','Ver todas las metas','','soft full'):''}
- <p class="hint">Las fechas se estiman con los pagos de los domingos. Los apartados de DiDi se suman al registrarlos.</p>`:
+ <p class="hint">${s.useDidiForecast&&didiWeeklyAverage(s,today()).weeks>0?'Las fechas combinan los pagos de los domingos con tu promedio semanal de DiDi.':'Las fechas se estiman con los pagos de los domingos. Los apartados de DiDi se suman al registrarlos.'}</p>`:
  `<div class="empty"><img src="./meta.png" width="210" height="131" alt="" decoding="async"><h3>¿Para qué quieres ahorrar?</h3>
  <p>Elige algo como una moto o fija una cantidad que quieras juntar.</p>
  ${btn('new','Crear mi primera meta','plus','soft')}</div>`}</section>`
@@ -786,6 +888,7 @@ function eventInfo(e){
  if(e.type==='move'){ic='goals';name=(e.put>0?'Apartado para ':'Retiro de ')+linked;value=e.put;desc='Entre tu disponible y tus metas';color='blue'}
  if(e.type==='opening'){ic='pig';name='Ahorro inicial · '+linked;color='blue'}
  if(e.type==='released'){ic='wallet';name='Ahorro previo liberado';color='blue'}
+ if(e.type==='seed'){ic='wallet';name=esc(e.name||'Saldo inicial');desc='Saldo inicial en disponible';color='blue'}
  if(['sunday','income','didi'].includes(e.type)){
   value-=e.cost
   if(e.type==='sunday'){ic='sun';color='gold';desc=money(e.amount)+' − '+money(e.cost)+' de gasolina'}
@@ -795,24 +898,51 @@ function eventInfo(e){
  }
  return {ic,color,name,value,desc}
 }
+let historyQuery='',historyFilter='all'
+const historyFilters=[['all','Todo'],['didi','DiDi'],['sunday','Mi domingo'],['income','Ingresos'],['fuel','Gasolina'],['house','Para casa'],['extra','Otros gastos'],['goals','Metas']]
+const normText=str=>String(str||'').normalize('NFD').replace(/[\u0300-\u036f]/g,'').toLowerCase()
+function matchesHistory(e,filter,query){
+ if(filter==='didi'&&!(e.type==='didi'||forDrive(e)))return false
+ else if(filter==='sunday'&&!(e.type==='sunday'||(e.type==='expense'&&e.scope==='sunday')))return false
+ else if(filter==='income'&&e.type!=='income'&&e.type!=='seed')return false
+ else if(filter==='fuel'&&!(e.type==='expense'&&kindOf(e)==='fuel'))return false
+ else if(filter==='house'&&!(e.type==='expense'&&e.kind==='house'))return false
+ else if(filter==='extra'&&!(e.type==='expense'&&kindOf(e)==='extra'))return false
+ else if(filter==='goals'&&!['move','opening','released'].includes(e.type)&&!e.put)return false
+ if(query){
+  const q=eventInfo(e),gName=e.goal?goal(e.goal)?.name||'':''
+  const hay=normText([e.name,q.name,q.desc,nice(e.day,true),e.day,gName].join(' '))
+  if(!hay.includes(normText(query)))return false
+ }
+ return true
+}
+function historyBody(sorted,all){
+ const list=all?sorted.filter(e=>e.day.startsWith(historyMonth)&&matchesHistory(e,historyFilter,historyQuery)):sorted.slice(0,4)
+ const t=totals({events:list,goals:s.goals}),breakdownCosts=spendStats(list)
+ const filtered=all&&(historyFilter!=='all'||historyQuery.trim())
+ const rowsHtml=list.map(e=>{const q=eventInfo(e);return `<button class="entry" data-a="event" data-id="${e.id}">${stamp(q.ic,q.color)}<span class="log"><b>${q.name}</b><small>${nice(e.day,true)}${q.desc?' · '+q.desc:''}</small></span><strong class="${q.value<0?'loss':q.color==='blue'?'':'green'}">${!privacyOn&&q.value>0?'+':''}${money(q.value)}</strong></button>`}).join('')
+ return `${all?`<div class="metrics"><div>Ingresos<b>${money(t.income)}</b></div><div>Gastos<b>${money(t.spent)}</b></div><div>Neto<b>${money(t.income-t.spent)}</b></div></div><div class="cost-summary"><span>Gasolina <b>${money(breakdownCosts.fuel)}</b></span><span>Para casa <b>${money(breakdownCosts.house)}</b></span><span>Otros gastos <b>${money(breakdownCosts.extra)}</b></span>${breakdownCosts.deductions?'<span>Comisiones y retenciones <b>'+money(breakdownCosts.deductions)+'</b></span>':''}${btn('spendSummary','Ver gastos','chart','link','all')}</div><p class="hint">Los apartados, retiros y el saldo inicial no cuentan como ingresos ni gastos.</p>`:''}
+ ${rowsHtml||`<p class="none">${filtered?'No hay movimientos que coincidan con tu búsqueda o filtro.':'Aquí verás tus ingresos, gastos y apartados cuando los registres.'}</p>`}`
+}
 function history(all=false){
  const sorted=[...s.events].reverse().sort((a,b)=>b.day.localeCompare(a.day))
  const group=[...new Set(sorted.map(e=>e.day.slice(0,7)))]
  if(!group.includes(historyMonth))historyMonth=''
- const list=all?sorted.filter(e=>e.day.startsWith(historyMonth)):sorted.slice(0,4)
- const t=totals({events:list,goals:s.goals}),breakdownCosts=spendStats(list)
+ const tools=all&&sorted.length?`<div class="hist-tools"><div class="hist-search">${i('search',18)}<input type="search" id="histSearch" value="${esc(historyQuery)}" placeholder="Buscar movimiento, fecha o meta…" aria-label="Buscar en historial" autocomplete="off"><button type="button" id="clearSearch" data-a="clearSearch" aria-label="Limpiar búsqueda" ${historyQuery?'':'hidden'}>${i('close',16)}</button></div><div class="hist-chips" role="group" aria-label="Filtrar por tipo">${historyFilters.map(([k,v])=>`<button type="button" data-a="histFilter" data-id="${k}" aria-pressed="${historyFilter===k}">${v}</button>`).join('')}</div></div>`:''
  return `<section class="card history"><div class="row">${heading('history',all?'Historial':'Últimos movimientos','stone')}${all&&sorted.length?`<select id="period" aria-label="Mes"><option value="">Todo</option>${group.map(m=>`<option ${historyMonth===m?'selected':''} value="${m}">${date(m+'-01').toLocaleDateString('es-MX',{month:'short',year:'numeric'})}</option>`).join('')}</select>`:sorted.length?btn('history','Ver todo','','link'):''}</div>
- ${all?`<div class="metrics"><div>Ingresos<b>${money(t.income)}</b></div><div>Gastos<b>${money(t.spent)}</b></div><div>Neto<b>${money(t.income-t.spent)}</b></div></div><div class="cost-summary"><span>Gasolina <b>${money(breakdownCosts.fuel)}</b></span><span>Para casa <b>${money(breakdownCosts.house)}</b></span><span>Otros gastos <b>${money(breakdownCosts.extra)}</b></span>${breakdownCosts.deductions?'<span>Comisiones y retenciones <b>'+money(breakdownCosts.deductions)+'</b></span>':''}${btn('spendSummary','Ver gastos','chart','link','all')}</div><p class="hint">Los apartados y los retiros de tus metas no cuentan como gastos.</p>`:''}
- ${list.map(e=>{const q=eventInfo(e);return `<button class="entry" data-a="event" data-id="${e.id}">${stamp(q.ic,q.color)}<span class="log"><b>${q.name}</b><small>${nice(e.day,true)}${q.desc?' · '+q.desc:''}</small></span><strong class="${q.value<0?'loss':q.color==='blue'?'':'green'}">${q.value>0?'+':''}${money(q.value)}</strong></button>`}).join('')||'<p class="none">Aquí verás tus ingresos, gastos y apartados cuando los registres.</p>'}
+ ${tools}
+ <div id="histBody">${historyBody(sorted,all)}</div>
  </section>`
 }
 function render(){
  const t=totals(s)
  $('nav').innerHTML=[['home','Inicio'],['didi','DiDi'],['goals','Metas'],['history','Historial']].map(([k,v])=>`<button data-a="${k}" ${page===k?'aria-current="page"':''}>${i(k)}${v}</button>`).join('')
+ if($('#eyeBtn')){$('#eyeBtn').innerHTML=i(privacyOn?'eyeOff':'eye',20);$('#eyeBtn').setAttribute('aria-pressed',String(privacyOn));$('#eyeBtn').setAttribute('aria-label',privacyOn?'Mostrar montos':'Ocultar montos')}
+ if($('#themeBtn')){$('#themeBtn').innerHTML=i(resolvedTheme()==='dark'?'sun':'moon',20);$('#themeBtn').setAttribute('aria-label',resolvedTheme()==='dark'?'Cambiar a tema claro':'Cambiar a tema oscuro')}
  $('#gear').innerHTML=i('settings',22)
  const warn=locked?'<p class="loss">No pudimos leer tus datos. Revisa el almacenamiento del navegador antes de registrar movimientos.</p>':''
  if(page==='home'){
-  main.innerHTML=warn+hero(t)+driveHome()+spendHome()+`<div class="grid">${sundayPanel()}${goalsPanel(t)}</div>`+history();updateNet()
+  main.innerHTML=warn+hero(t)+backupBanner()+driveHome()+spendHome()+`<div class="grid">${sundayPanel()}${goalsPanel(t)}</div>`+history();updateNet()
  }else if(page==='didi'){
   main.innerHTML=warn+drivePage()
  }else if(page==='goals'){
@@ -837,14 +967,15 @@ function textField(value,placeholder,label='Concepto'){
 }
 const eventDay=()=>`<label class="field">Fecha<input type="date" id="day" value="${today()}" max="${today()}" required></label>`
 function goalSheet(old){
- const start=old?totals(s).byGoal[old.id]:0
+ const start=old?totals(s).byGoal[old.id]:0,didiAvg=didiWeeklyAverage(s,today())
  openSheet(old?'Editar meta':'Nueva meta',`${textField(old?.name||'','Ej. Moto o fondo de ahorro','Nombre de tu meta')}
  <div class="iconset" role="group" aria-label="Ícono">${icons.map((x,j)=>`<label title="${labels[j]}"><input type="radio" name="icon" value="${j}" ${j===(old?.icon||0)?'checked':''} aria-label="${labels[j]}"><span>${i(x,23)}</span></label>`).join('')}</div>
  ${field('target','¿Cuánto quieres juntar?',old?dec(old.target):'','10000')}
  ${old?pair('Ahorrado hasta hoy',money(start)):field('initial','¿Cuánto ya tienes ahorrado?','0')}
- <div class="box">${pair('Ahorro del neto dominical','<span id="percent"></span>')}<input type="range" min="0" max="100" step="1" aria-label="Porcentaje de ahorro" id="rate" value="${old?.rate??50}">
+ <div class="box">${pair('Porcentaje a ahorrar','<span id="percent"></span>')}<input type="range" min="0" max="100" step="1" aria-label="Porcentaje de ahorro" id="rate" value="${old?.rate??50}">
+ <label class="check-inline"><input type="checkbox" id="useDidi" ${s.useDidiForecast?'checked':''}> Incluir promedio semanal de DiDi (${didiAvg.weeks?money(didiAvg.weekly)+'/sem':'sin datos aún'})</label>
  <div id="projection"></div></div>
- <p class="hint">La estimación usa dos pagos de ${money(s.payment)} menos ${money(s.gas)} de gasolina. Tú confirmas cada apartado.</p>
+ <p class="hint">La estimación usa dos pagos de ${money(s.payment)} menos ${money(s.gas)} de gasolina y, si lo activas, tu promedio de DiDi. Tú confirmas cada apartado.</p>
  ${old?btn('removeGoal','Eliminar meta','delete','danger full',old.id):''}`,old?'Guardar cambios':'Crear meta',()=>{
   const name=$('#concept').value.trim()
   if(!name)throw Error('Dale un nombre a tu meta.')
@@ -852,6 +983,7 @@ function goalSheet(old){
   if(initial>target)throw Error('Tu ahorro supera el objetivo. Ajusta la cantidad.')
   const g={id:old?.id||uid(),name,target,rate:+$('#rate').value,icon:+form.elements.icon.value}
   const n=clone(s)
+  n.useDidiForecast=$('#useDidi').checked
   if(old)n.goals[n.goals.findIndex(v=>v.id===old.id)]=g
   else{
    n.goals.unshift(g)
@@ -860,23 +992,24 @@ function goalSheet(old){
   save(n,old?'Meta actualizada':'Meta creada')
  })
  function preview(){
-  const rate=+$('#rate').value
+  const rate=+$('#rate').value,useDidi=$('#useDidi').checked
   $('#percent').textContent=rate+' %'
-  const w=forecast(s,today(),1,rate).weekly
+  const f=forecast(s,today(),1,rate,useDidi)
   let text='Indica un objetivo para estimar la fecha.'
   try{
    const a=amt('target',1),b=old?start:amt('initial')
-   text=b>a?'El ahorro supera tu objetivo.':planText({target:a,rate},b,true)
+   text=b>a?'El ahorro supera tu objetivo.':planText({target:a,rate},b,true,useDidi)
   }catch{}
-  $('#projection').innerHTML=`<strong>${money(w)} por domingo</strong><p>${text}</p>`
+  $('#projection').innerHTML=`<strong>${money(f.weekly)} ${f.didiWeeks>0?'por semana':'por domingo'}</strong><p>${text}</p>`
  }
  for(let el of form.querySelectorAll('input'))el.oninput=preview
+ $('#useDidi').onchange=preview
  preview()
 }
 function detail(g){
- const t=totals(s),v=t.byGoal[g.id]
+ const t=totals(s),v=t.byGoal[g.id],f=forecast(s,today(),g.target-v,g.rate)
  openSheet(esc(g.name),`<div class="box">${pair('Ahorrado',money(v))}${pair('Objetivo',money(g.target))}${pair('Te faltan',money(g.target-v),'sum')}</div>
- <div>${pair('Del neto del domingo',g.rate+' %')}<p class="hint">${planText(g,v)}. Estimación con dos pagos y ${money(s.gas)} de gasolina cada domingo para esta meta.</p></div>
+ <div>${pair(f.didiWeeks>0?'Del neto semanal':'Del neto del domingo',g.rate+' %')}<p class="hint">${planText(g,v)}. ${f.didiWeeks>0?'Incluye tu promedio semanal de DiDi ('+money(f.didiWeekly)+').':'Estimación con dos pagos y '+money(s.gas)+' de gasolina cada domingo para esta meta.'}</p></div>
  ${v<g.target?btn('move','Apartar dinero','plus','primary full',g.id):''}
  ${v>0?btn('out','Pasar a disponible','wallet','soft full',g.id):''}
  ${btn('edit','Editar meta','edit','plain full',g.id)}`)
@@ -902,19 +1035,23 @@ function transfer(id,out=false){
   save(n,out?'Dinero disponible':'Dinero apartado')
  })
 }
-function income(isSunday=false){
- const r=isSunday?sunRecord():null
+function income(isSunday=false,old=null){
+ const r=isSunday?sunRecord():old
  if(isSunday&&!draft.mask)throw Error('Selecciona al menos un pago recibido.')
  const cost=isSunday?cents(draft.gas):0
  const {gross,net,count}=breakdown(draft.unit,draft.mask,cost)
  const t=totals(s)
  const has=s.goals.some(g=>g.id===r?.goal||t.byGoal[g.id]<g.target)
- openSheet(isSunday?'Domingo '+nice(week,true):'Ingreso extra',`
+ openSheet(isSunday?'Domingo '+nice(week,true):(r?'Editar ingreso':'Ingreso extra'),`
  ${isSunday?`<div class="box">${pair(count===1?'1 pago':'2 pagos',money(gross))}${pair('Gasolina','−'+money(cost))}${pair('Ingreso neto',money(net),'sum')}</div>`:
- textField('','Ej. Venta')+field('value','Ingreso recibido','')+field('cost','Gastos de ese ingreso','0')+eventDay()+pair('Ingreso neto','<span id="net"></span>')}
+ textField(r&&r.name!=='Ingreso extra'?r.name:'','Ej. Venta')+field('value','Ingreso recibido',r?dec(r.amount):'')+field('cost','Gastos de ese ingreso',r?dec(r.cost):'0')+`<label class="field">Fecha<input type="date" id="day" value="${r?.day||today()}" max="${today()}" required></label>`+pair('Ingreso neto','<span id="net"></span>')}
  ${has?goalSelect(r?.goal,true)+`<div id="putArea" hidden>${field('put','Apartar para la meta',dec(r?.put||0))}</div>`:''}
  ${pair('Cambio en tu disponible','<span id="cashChange"></span>','sum')}
  <p class="hint">${isSunday?(r?'Este cambio reemplazará el registro de ese domingo.':'Confirma solo los pagos que ya recibiste y el gasto real de gasolina.'):'Puedes registrar cualquier ingreso que ya hayas recibido.'} Los apartados son registros personales y no mueven dinero de tu banco.</p>`,r?'Guardar cambios':'Confirmar ingreso',()=>{
+  if(!isSunday){
+   const d=$('#day').value
+   if(!d||key(date(d))!==d||d>today())throw Error('Elige la fecha de hoy o una fecha anterior.')
+  }
   const e={type:isSunday?'sunday':'income',id:r?.id||uid(),day:isSunday?week:$('#day').value,name:isSunday?'Cobro del domingo':$('#concept').value.trim()||'Ingreso extra',amount:isSunday?gross:amt('value',1),cost:isSunday?cost:amt('cost'),goal:null,put:0}
   if(isSunday)Object.assign(e,{unit:draft.unit,mask:draft.mask})
   if($('#dest')?.value){
@@ -924,7 +1061,7 @@ function income(isSunday=false){
   const n=clone(s)
   if(r)n.events[n.events.findIndex(v=>v.id===r.id)]=e
   else n.events.push(e)
-  save(n,r?'Domingo actualizado':'Ingreso registrado')
+  save(n,r?(isSunday?'Domingo actualizado':'Ingreso actualizado'):'Ingreso registrado')
  })
  function refresh(suggest=false){
   const dest=$('#dest')?.value,g=goal(dest)
@@ -937,12 +1074,35 @@ function income(isSunday=false){
     $('#put').value=dec(Math.min(limit,Math.max(0,Math.round(value*g.rate/100))))
    }
    const v=value-(g?amt('put'):0)-(r?r.amount-r.cost-r.put:0)
-   $('#cashChange').textContent=(v>0?'+':'')+money(v)
+   $('#cashChange').textContent=(!privacyOn&&v>0?'+':'')+money(v)
   }catch{if(!isSunday)$('#net').textContent='—';$('#cashChange').textContent='—'}
  }
  if(has){$('#dest').onchange=()=>refresh(true);$('#put').oninput=()=>refresh()}
  if(!isSunday){$('#value').oninput=$('#cost').oninput=()=>refresh(true)}
  refresh()
+}
+function seedSheet(old=null){
+ const base=totals(s).cash-(old?.amount||0)
+ openSheet(old?'Editar saldo inicial':'Saldo inicial en disponible',`
+ ${field('value','Monto inicial',old?dec(old.amount):'','0.00')}
+ <label class="field">Fecha<input type="date" id="day" value="${old?.day||today()}" max="${today()}" required></label>
+ ${textField(old&&old.name!=='Saldo inicial'?old.name:'','Ej. Dinero que ya tenía en cartera','Nota opcional')}
+ <div class="box">${pair('Disponible después','<span id="seedAfter"></span>','sum')}</div>
+ <p class="hint">Se suma a tu disponible sin contar como ingreso del mes en el historial.</p>`,old?'Guardar cambios':'Guardar saldo inicial',()=>{
+  const day=$('#day').value
+  if(!day||key(date(day))!==day||day>today())throw Error('Elige la fecha de hoy o una fecha anterior.')
+  const amount=amt('value',1),note=$('#concept').value.trim()
+  const e={id:old?.id||uid(),type:'seed',day,name:note||'Saldo inicial',amount,goal:null,put:0}
+  const n=clone(s)
+  if(old)n.events[n.events.findIndex(v=>v.id===old.id)]=e
+  else n.events.push(e)
+  save(n,old?'Saldo inicial actualizado':'Saldo inicial registrado')
+ })
+ function refresh(){
+  try{$('#seedAfter').textContent=money(base+amt('value'))}
+  catch{$('#seedAfter').textContent='—'}
+ }
+ $('#value').oninput=refresh;refresh()
 }
 const spendKinds={
  fuel:{label:'Gasolina',icon:'gas',tone:'tangerine'},
@@ -1014,12 +1174,30 @@ function offlineStatus(){
  el.dataset.ready=offlineReady?'yes':'no'
  el.textContent=offlineReady?'Lista para usar sin conexión.':'Abre la app con internet para descargar la versión sin conexión.'
 }
+let updateShown=false
+function showUpdateBar(){
+ const el=$('#updateBar')
+ if(!el||updateShown)return
+ updateShown=true
+ el.innerHTML=`<span>Hay una nueva versión lista</span><button type="button" class="soft" data-a="reloadApp">Actualizar</button><button type="button" class="round" data-a="dismissUpdate" aria-label="Cerrar">${i('close',16)}</button>`
+ el.hidden=false
+}
 function setupApp(){
  if(typeof navigator==='undefined')return
  if(navigator.standalone||window.matchMedia?.('(display-mode: standalone)').matches)document.documentElement.classList.add('standalone')
+ navigator.storage?.persist?.().catch(()=>{})
  if(!('serviceWorker' in navigator)||!window.isSecureContext||location.protocol==='file:')return
+ const hadController=!!navigator.serviceWorker.controller
+ navigator.serviceWorker.addEventListener('controllerchange',()=>{if(hadController)showUpdateBar()})
  navigator.serviceWorker.register('./sw.js',{scope:'./',updateViaCache:'none'})
-  .then(()=>navigator.serviceWorker.ready)
+  .then(reg=>{
+   if(reg.waiting&&hadController)showUpdateBar()
+   reg.addEventListener?.('updatefound',()=>{
+    const sw=reg.installing
+    sw?.addEventListener('statechange',()=>{if(sw.state==='installed'&&hadController)showUpdateBar()})
+   })
+   return navigator.serviceWorker.ready
+  })
   .then(()=>{offlineReady=true;offlineStatus()})
   .catch(()=>{offlineReady=false;offlineStatus()})
 }
@@ -1158,20 +1336,27 @@ function eventSheet(e){
  ${['income','sunday'].includes(e.type)?pair('Importe bruto',money(e.amount))+pair(e.type==='sunday'?'Gasolina':'Gastos',money(e.cost))+pair('Importe neto',money(value),'sum'):pair('Importe',money(e.amount))}
  ${e.goal?pair(esc(goal(e.goal).name),money(e.put)):''}</div>
  ${e.type==='sunday'?btn('editSun','Editar domingo','edit','soft full',e.day):''}
+ ${e.type==='income'?btn('editIncome','Editar ingreso','edit','primary full',e.id):''}
+ ${e.type==='seed'?btn('editSeed','Editar saldo inicial','edit','primary full',e.id):''}
  ${btn('remove','Eliminar movimiento','delete','danger full',e.id)}`)
 }
 function settings(){
+ const bm=loadBackupMeta()
  openSheet('Ajustes',`<details class="install-help"><summary>${i('download',19)} Instalar en iPhone ${i('down',17)}</summary>
  <ol><li>Abre la página publicada en Safari y toca <b>Compartir</b>.</li><li>Elige <b>Agregar a Inicio</b> y activa <b>Abrir como app web</b> si aparece.</li><li>Toca <b>Agregar</b> y abre Domingo desde su icono con internet la primera vez.</li></ol>
  <p class="hint">Si ya usabas Domingo, exporta el respaldo anterior e impórtalo desde el icono nuevo.</p></details>
  <p id="offlineState" class="hint" role="status"></p>
+ <div class="field"><span>Tema</span><div class="seg theme-seg" role="group" aria-label="Tema de la interfaz">${[['auto','Automático'],['light','Claro'],['dark','Oscuro']].map(([k,v])=>`<button type="button" data-a="setTheme" data-id="${k}" aria-pressed="${themeMode===k}">${v}</button>`).join('')}</div></div>
  <p class="hint">Estos valores se usan en nuevos domingos y en las proyecciones. Los cobros guardados se conservan.</p>
  ${field('payment','Monto por pago · 2 pagos',dec(s.payment))}
  ${field('gasBase','Gasolina por domingo',dec(s.gas))}
+ <label class="check-inline"><input type="checkbox" id="cfgUseDidi" ${s.useDidiForecast?'checked':''}> Incluir promedio semanal de DiDi en proyecciones de metas</label>
+ <div class="row">${btn('driveGoals','Metas de DiDi','target','plain full')}${btn('seed','Saldo inicial','wallet','plain full')}</div>
  <div class="box"><strong>Respaldo de tus datos</strong><p class="hint">Los datos se guardan en este dispositivo y no se sincronizan. Exporta una copia antes de cambiar de navegador o eliminar la app.</p>
+ <p class="hint">${bm.at?'Último respaldo: '+nice(bm.at,true):'Aún no has exportado un respaldo.'}</p>
  <div class="row">${btn('export','Exportar','','white')}${btn('import','Importar','','white')}</div>
  <input type="file" id="file" accept=".json,application/json" hidden></div>`,'Guardar ajustes',()=>{
-  const n=clone(s);n.payment=amt('payment',1);n.gas=amt('gasBase');save(n,'Ajustes guardados')
+  const n=clone(s);n.payment=amt('payment',1);n.gas=amt('gasBase');n.useDidiForecast=$('#cfgUseDidi').checked;save(n,'Ajustes guardados')
  })
  offlineStatus()
  $('#file').onchange=async e=>{
@@ -1180,7 +1365,7 @@ function settings(){
   try{
    if(f.size>8000000)throw Error()
    const next=validate(JSON.parse(await f.text()),today())
-   openSheet('Importar respaldo',`<p>Se reemplazarán tus registros actuales por ${next.goals.length} metas y ${next.events.length} movimientos del archivo.</p>`,'Reemplazar mis registros',()=>save(next,'Respaldo importado'))
+   openSheet('Importar respaldo',`<p>Se reemplazarán tus registros actuales por ${next.goals.length} metas y ${next.events.length} movimientos del archivo.</p>`,'Reemplazar mis registros',()=>{save(next,'Respaldo importado');markBackedUp()})
   }catch{error(Error('Ese archivo no es un respaldo válido de Domingo.'))}
  }
 }
@@ -1190,11 +1375,32 @@ function run(a,id){
   case 'scan':return selectScans()
   case 'addDrive':return driveSheet()
   case 'editDrive':return driveSheet(s.events.find(e=>e.id===id))
+  case 'driveGoals':return driveGoalsSheet()
   case 'driveRange':driveRange=id;driveAnchor=null;return render()
   case 'driveNext':return changeDrivePeriod(1)
   case 'drivePrev':return changeDrivePeriod(-1)
   case 'csvDrive':return driveExport()
   case 'settings':return settings()
+  case 'privacy':
+   privacyOn=!privacyOn
+   try{localStorage.setItem(privacyKey,privacyOn?'1':'0')}catch{}
+   render();toast(privacyOn?'Montos ocultos':'Montos visibles');return
+  case 'theme':
+   themeMode=resolvedTheme()==='dark'?'light':'dark'
+   try{localStorage.setItem(themeKey,themeMode)}catch{}
+   applyTheme();render();return
+  case 'setTheme':
+   if(!['auto','light','dark'].includes(id))return
+   themeMode=id
+   try{localStorage.setItem(themeKey,themeMode)}catch{}
+   applyTheme();render()
+   for(const b of form.querySelectorAll('[data-a="setTheme"]'))b.setAttribute('aria-pressed',String(b.dataset.id===themeMode))
+   return
+  case 'snoozeBackup':snoozeBackup();render();toast('Te lo recordaremos en una semana');return
+  case 'reloadApp':location.reload();return
+  case 'dismissUpdate':if($('#updateBar'))$('#updateBar').hidden=true;return
+  case 'histFilter':historyFilter=id;return render()
+  case 'clearSearch':historyQuery='';render();$('#histSearch')?.focus();return
   case 'close':return dialog.close()
   case 'date':return dayPicker()
   case 'new':return goalSheet()
@@ -1202,6 +1408,9 @@ function run(a,id){
   case 'detail':return detail(goal(id))
   case 'move':case 'out':return transfer(id,a==='out')
   case 'income':return income()
+  case 'editIncome':return income(false,s.events.find(e=>e.id===id))
+  case 'seed':return seedSheet()
+  case 'editSeed':return seedSheet(s.events.find(e=>e.id===id))
   case 'houseLedger':return houseLedger()
   case 'expense':return expense(id)
   case 'editCost':return expense('',s.events.find(e=>e.id===id))
@@ -1233,7 +1442,10 @@ function run(a,id){
     save(next,'Meta eliminada')
    })
   }
-  case 'export':return downloadFile(new Blob([JSON.stringify(s)],{type:'application/json'}),'Domingo-'+today()+'.json')
+  case 'export':
+   downloadFile(new Blob([JSON.stringify(s)],{type:'application/json'}),'Domingo-'+today()+'.json')
+   markBackedUp();render();toast('Respaldo descargado')
+   return
   case 'import':return $('#file').click()
  }
 }
@@ -1242,12 +1454,21 @@ document.addEventListener('click',ev=>{
  if(!b)return
  try{run(b.dataset.a,b.dataset.id)}catch(e){error(e)}
 })
-document.addEventListener('input',e=>{if(e.target.id==='gas'){draft.gas=e.target.value;updateNet()}})
+document.addEventListener('input',e=>{
+ if(e.target.id==='gas'){draft.gas=e.target.value;updateNet()}
+ else if(e.target.id==='histSearch'){
+  historyQuery=e.target.value
+  const clr=$('#clearSearch');if(clr)clr.hidden=!historyQuery
+  const sorted=[...s.events].reverse().sort((a,b)=>b.day.localeCompare(a.day))
+  if($('#histBody'))$('#histBody').innerHTML=historyBody(sorted,true)
+ }
+})
 document.addEventListener('change',e=>{if(e.target.id==='period'){historyMonth=e.target.value;render()}})
+window.matchMedia?.('(prefers-color-scheme: dark)').addEventListener?.('change',()=>{if(themeMode==='auto'){applyTheme();render()}})
 window.addEventListener('storage',e=>{if(e.key===storage&&e.newValue!==last){if(!dialog.open)location.reload();else toast('Los datos cambiaron en otra pestaña. Recarga antes de guardar.')}})
 let lastDay=today()
 document.addEventListener('visibilitychange',()=>{if(!document.hidden&&today()!==lastDay&&!dialog.open){lastDay=today();week=recent(lastDay);reset();render()}})
-reset();render()
+applyTheme();reset();render()
 setupApp()
 
 })()

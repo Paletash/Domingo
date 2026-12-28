@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
-<meta name="theme-color" content="#ffffff">
+<meta name="theme-color" id="themeColor" content="#ffffff">
 <meta name="apple-mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-title" content="Domingo">
 <title>Domingo · Ahorro, DiDi y metas</title>
@@ -23,10 +23,15 @@
 <header><div class="bar">
 <button class="brand" data-a="home"><img src="./icons/icon-192.png" width="38" height="38" alt="">Domingo</button>
 <nav aria-label="Principal"></nav>
-<button class="round" data-a="settings" id="gear" aria-label="Ajustes"></button>
+<div class="bar-tools">
+<button type="button" class="round" data-a="privacy" id="eyeBtn" aria-label="Ocultar montos" aria-pressed="false"></button>
+<button type="button" class="round" data-a="theme" id="themeBtn" aria-label="Cambiar tema"></button>
+<button type="button" class="round" data-a="settings" id="gear" aria-label="Ajustes"></button>
+</div>
 </div></header>
 <main id="main"></main>
 <dialog id="dialog" aria-labelledby="modalTitle"><form id="form" novalidate></form></dialog>
+<div id="updateBar" role="status" hidden></div>
 <div role="status" id="toast"></div>
 <noscript>Activa JavaScript para usar Domingo.</noscript>
 </body>

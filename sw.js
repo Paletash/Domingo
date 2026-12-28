@@ -1,6 +1,6 @@
 'use strict';
 const PREFIX='domingo-shell-'
-const CACHE=PREFIX+'3d7e8f9a0b1c'
+const CACHE=PREFIX+'4e8f9a0b1c2d'
 const ASSETS=["/app.js", "/didi-hero.jpg", "/icons/apple-touch-icon.png", "/icons/favicon.png", "/icons/icon-192.png", "/icons/icon-512.png", "/", "/lector/eng.traineddata", "/lector/tesseract-core-lstm.js", "/lector/tesseract-core-lstm.wasm", "/lector/tesseract.min.js", "/lector/worker.min.js", "/lectura.js", "/manifest.webmanifest", "/meta.png", "/paisaje.jpg", "/styles.css"]
 self.addEventListener('install',event=>{
  event.waitUntil((async()=>{
