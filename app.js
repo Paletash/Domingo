@@ -690,30 +690,7 @@ function driveSheet(old,scan){
 }
 
 function driveArt(){
- return `<svg class="drive-art" aria-hidden="true" viewBox="0 0 340 182" fill="none">
- <defs>
- <linearGradient id="dSun" x1=".5" y1="0" x2=".5" y2="1"><stop stop-color="#ffc256"/><stop offset="1" stop-color="#ffdf96"/></linearGradient>
- <linearGradient id="dCar" x1=".5" x2=".5" y2="1"><stop stop-color="#ff9252"/><stop offset="1" stop-color="#ed591d"/></linearGradient>
- <linearGradient id="dRoad"><stop stop-color="#ffe8d2" stop-opacity="0"/><stop offset=".44" stop-color="#ffcc98"/></linearGradient>
- </defs>
- <circle cx="218" cy="82" r="76" fill="#ffdf9b" opacity=".46"/><circle cx="218" cy="82" r="64" fill="url(#dSun)"/>
- <path fill="#fffaf0" d="M112 46q8-8 23-7a18 18 0 0 1 34-1q12-1 21 8ZM255 32q7-6 16-5 7-16 21-3 12 0 20 8Z"/>
- <path fill="#f6b781" d="M35 147l22-25h19V98h15v9h17V87h21V72h14v16h12v30h25V90h38v20h18V75h30v31h16V60h16v22h20V62h22v94z"/>
- <path d="M0 145q105-25 164-10c66 16 126-34 176-34v81H0Z" fill="url(#dRoad)"/>
- <g stroke="#185c50" stroke-width="3"><path d="M307 138V90m0 32 9-12m-9-5-6-8M100 142v-30"/></g>
- <path d="M305 122c-21-1-23-29-10-43 5-6 13-7 19 0 17 21 12 43-9 43Z" fill="#4b9d7e"/>
- <path d="M307 139V93m0 23 9-13m-9 6-6-9" stroke="#216b54" stroke-width="3" stroke-linecap="round"/>
- <path d="M73 145h267M47 155h91m-103 8h50m174 0h61" stroke="#fff8e8" stroke-width="3" stroke-linecap="round"/>
- <ellipse cx="202" cy="153" rx="102" ry="8" fill="#a96837" opacity=".28"/>
- <g stroke-linejoin="round"><path fill="url(#dCar)" d="M110 136v-18q0-7 11-10l20-4 21-25q5-5 15-5h38q9 0 16 6l23 24 24 7q11 4 11 16v13q0 4-7 4H119q-9 0-9-8Z"/>
- <path d="M150 104l17-21q2-3 9-3h17v24Zm49-24h15q7 0 11 4l20 20h-46z" fill="#174d45"/>
- <path d="m204 80 21 24h14l-22-24zm-31 0-18 24h9l18-24z" fill="#9fd7c6" opacity=".58"/>
- <path d="M195 110v26m-25-21h9m43 0h7" stroke="#b34217" stroke-width="3" stroke-linecap="round"/>
- <path d="M109 133h18m139 1h23" stroke="#263d3a" stroke-width="5" stroke-linecap="round"/>
- <path d="M271 115h11l5 9h-11q-5-2-5-9Z" fill="#fff1bd"/><path d="M110 116h9v10h-9z" fill="#b94224"/>
- ${[149,249].map(x=>`<circle cx="${x}" cy="140" r="17" fill="#183e36"/><circle cx="${x}" cy="140" r="8" fill="#fff5df"/><circle cx="${x}" cy="140" r="4" fill="#92af9f"/>`).join('')}</g>
- <path d="M62 123h30M78 132h19" stroke="#ef995e" stroke-width="3" stroke-linecap="round"/>
- </svg>`
+ return '<img class="drive-art" src="./didi-hero.jpg" width="480" height="260" alt="" decoding="async">'
 }
 
 const storage='domingo-mx.v1'
@@ -793,7 +770,7 @@ function goalsPanel(t,all=false){
  ${has?`<div class="goal-list">${s.goals.slice(0,all?undefined:2).map(g=>goalCard(g,t)).join('')}</div>
  ${!all&&s.goals.length>2?btn('goals','Ver todas las metas','','soft full'):''}
  <p class="hint">Las fechas se estiman con los pagos de los domingos. Los apartados de DiDi se suman al registrarlos.</p>`:
- `<div class="empty"><img src="./meta.svg" width="178" height="105" alt=""><h3>¿Para qué quieres ahorrar?</h3>
+ `<div class="empty"><img src="./meta.png" width="210" height="131" alt="" decoding="async"><h3>¿Para qué quieres ahorrar?</h3>
  <p>Elige algo como una moto o fija una cantidad que quieras juntar.</p>
  ${btn('new','Crear mi primera meta','plus','soft')}</div>`}</section>`
 }
