@@ -1,0 +1,12 @@
+worker/
+worker/**
+wrangler.jsonc
+vercel.json
+package.json
+package-lock.json
+node_modules/
+.git/
+.gitignore
+.dev.vars
+.wrangler/
+README.md

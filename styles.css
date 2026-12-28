@@ -927,3 +927,20 @@ html[data-theme="dark"] #toast{background:#234438;color:#eef8f3}
  html[data-theme="auto"] #toast,html:not([data-theme]) #toast{background:#234438;color:#eef8f3}
  @media(max-width:760px){html[data-theme="auto"] nav,html:not([data-theme]) nav{background:var(--nav-bg);border-top-color:var(--line)}}
 }
+
+/* Sincronización en la nube (Cloudflare Workers + KV) */
+.cloud-box{gap:11px}
+.cloud-state{display:flex;align-items:center;gap:8px;font-size:.9rem;font-weight:560;color:var(--muted)}
+.cloud-state::before{content:"";width:9px;height:9px;border-radius:50%;background:#9eaa9f;flex:none}
+.cloud-state[data-state="ok"]{color:var(--green)}
+.cloud-state[data-state="ok"]::before{background:#18835d}
+.cloud-state[data-state="pending"]{color:#9b6510}
+.cloud-state[data-state="pending"]::before{background:#e09b24}
+.cloud-state[data-state="error"]{color:var(--red)}
+.cloud-state[data-state="error"]::before{background:var(--red)}
+html[data-theme="dark"] .cloud-state[data-state="pending"]{color:#f3c469}
+html[data-theme="dark"] .cloud-state[data-state="ok"]::before{background:#38b88a}
+@media(prefers-color-scheme:dark){
+ html[data-theme="auto"] .cloud-state[data-state="pending"],html:not([data-theme]) .cloud-state[data-state="pending"]{color:#f3c469}
+ html[data-theme="auto"] .cloud-state[data-state="ok"]::before,html:not([data-theme]) .cloud-state[data-state="ok"]::before{background:#38b88a}
+}

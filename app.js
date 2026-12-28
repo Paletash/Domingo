@@ -157,10 +157,162 @@ function i(name,n=20){return '<svg aria-hidden="true" width="'+n+'" height="'+n+
 const $=s=>document.querySelector(s), main=$('#main'), dialog=$('#dialog'), form=$('#form')
 const fmt=new Intl.NumberFormat('es-MX',{minimumFractionDigits:0,maximumFractionDigits:2})
 const withCents=new Intl.NumberFormat('es-MX',{minimumFractionDigits:2,maximumFractionDigits:2})
-const themeKey='domingo-theme',privacyKey='domingo-privacy',backupKey='domingo-backup'
-let themeMode='auto',privacyOn=false
+const themeKey='domingo-theme',privacyKey='domingo-privacy',backupKey='domingo-backup',cloudKey='domingo-cloud'
+let themeMode='auto',privacyOn=false,syncTimer=null,syncing=false
+let cloud={key:'',rev:'',lastSync:'',auto:true,pending:false,lastError:''}
 try{const tm=localStorage.getItem(themeKey);if(['auto','light','dark'].includes(tm))themeMode=tm}catch{}
 try{privacyOn=localStorage.getItem(privacyKey)==='1'}catch{}
+try{
+ const cv=JSON.parse(localStorage.getItem(cloudKey)||'{}')
+ if(cv&&typeof cv==='object')cloud={key:typeof cv.key==='string'?cv.key:'',rev:typeof cv.rev==='string'?cv.rev:'',lastSync:typeof cv.lastSync==='string'?cv.lastSync:'',auto:cv.auto!==false,pending:!!cv.pending,lastError:typeof cv.lastError==='string'?cv.lastError:''}
+}catch{}
+function saveCloudMeta(){try{localStorage.setItem(cloudKey,JSON.stringify(cloud))}catch{}}
+function syncLabel(iso){
+ if(!iso)return ''
+ const d=new Date(iso)
+ if(Number.isNaN(d.getTime()))return ''
+ return d.toLocaleString('es-MX',{day:'numeric',month:'short',hour:'2-digit',minute:'2-digit'}).replace(/\./g,'')
+}
+function cloudStateInfo(){
+ if(!cloud.key)return {state:'off',text:'No conectado'}
+ if(syncing)return {state:'pending',text:'Sincronizando…'}
+ if(cloud.lastError)return {state:'error',text:cloud.lastError}
+ if(cloud.pending)return {state:'pending',text:'Cambios pendientes de subir'}
+ if(cloud.lastSync)return {state:'ok',text:'Sincronizado · '+syncLabel(cloud.lastSync)}
+ return {state:'ok',text:'Conectado'}
+}
+function refreshCloudBox(){
+ const st=$('#cloudStatus')
+ if(!st)return
+ const info=cloudStateInfo()
+ st.dataset.state=info.state
+ st.textContent=info.text
+}
+function cloudErrMsg(status,body){
+ if(status===401)return 'Clave de respaldo incorrecta.'
+ if(status===503||status===404)return 'El respaldo en la nube solo funciona cuando Domingo está desplegado en Cloudflare Workers con KV configurado.'
+ if(status===413)return 'El respaldo supera el límite permitido (5 MB).'
+ return body?.message||'No se pudo comunicar con la nube.'
+}
+async function cloudReq(method,payload,keyOverride){
+ const token=keyOverride??cloud.key
+ const res=await fetch('/api/sync',{
+  method,
+  headers:{Authorization:'Bearer '+token,...(payload!==undefined?{'Content-Type':'application/json'}:{})},
+  body:payload!==undefined?JSON.stringify(payload):undefined,
+  cache:'no-store'
+ })
+ let body=null
+ try{body=await res.json()}catch{}
+ return {status:res.status,ok:res.ok,body}
+}
+function cloudConflictSheet(current){
+ const when=syncLabel(current?.updatedAt)||'fecha desconocida'
+ openSheet('Conflicto con la nube',`
+ <p>Se encontraron cambios más recientes en la nube (${esc(when)}).</p>
+ <div class="box">${pair('En este dispositivo',s.goals.length+' metas · '+s.events.length+' mov.')}${pair('En la nube',(current?.goalsCount??0)+' metas · '+(current?.eventsCount??0)+' mov.')}</div>
+ <p class="hint">Elige si deseas restaurar la copia de la nube o reemplazarla con los datos de este dispositivo.</p>
+ ${btn('cloudPull','Restaurar de la nube','download','primary full')}
+ ${btn('cloudForcePush','Sobrescribir la nube','','danger full')}`)
+}
+async function cloudPush({silent=false,force=false}={}){
+ if(!cloud.key||syncing)return
+ if(typeof navigator!=='undefined'&&navigator.onLine===false){
+  cloud.pending=true;cloud.lastError='Sin conexión. Se subirá al volver internet.'
+  saveCloudMeta();refreshCloudBox()
+  if(!silent)toast('Sin conexión. Se subirá al volver internet.')
+  return
+ }
+ syncing=true;refreshCloudBox()
+ try{
+  const {status,ok,body}=await cloudReq('PUT',{data:s,baseRev:cloud.rev||undefined,force})
+  if(ok&&body?.rev){
+   cloud.rev=body.rev;cloud.lastSync=body.updatedAt||new Date().toISOString()
+   cloud.pending=false;cloud.lastError=''
+   saveCloudMeta();markBackedUp()
+   if(!dialog.open)render()
+   if(!silent)toast('Respaldo subido a la nube')
+  }else if(status===409){
+   cloud.pending=true;cloud.lastError='Hay cambios más recientes en la nube.'
+   saveCloudMeta()
+   if(silent)toast('Hay una copia más reciente en la nube. Revisa Ajustes.')
+   else cloudConflictSheet(body?.current)
+  }else{
+   const msg=cloudErrMsg(status,body)
+   cloud.lastError=msg
+   if(status>=500||status===0)cloud.pending=true
+   saveCloudMeta()
+   if(!silent)error(Error(msg))
+  }
+ }catch{
+  cloud.pending=true;cloud.lastError='No se pudo conectar. Se reintentará al volver internet.'
+  saveCloudMeta()
+  if(!silent)toast('No se pudo conectar con la nube.')
+ }finally{
+  syncing=false;refreshCloudBox()
+ }
+}
+function scheduleCloudSync(){
+ if(!cloud.key||!cloud.auto)return
+ cloud.pending=true;saveCloudMeta();refreshCloudBox()
+ clearTimeout(syncTimer)
+ syncTimer=setTimeout(()=>{cloudPush({silent:true})},800)
+}
+async function cloudPull(){
+ if(!cloud.key||syncing)return
+ syncing=true;refreshCloudBox()
+ try{
+  const {status,ok,body}=await cloudReq('GET')
+  if(!ok){
+   const msg=cloudErrMsg(status,body)
+   cloud.lastError=msg;saveCloudMeta()
+   error(Error(msg));return
+  }
+  if(!body?.exists){toast('Aún no hay ningún respaldo guardado en la nube.');return}
+  const next=validate(body.data,today())
+  const rev=body.rev||'',updatedAt=body.updatedAt||''
+  openSheet('Restaurar de la nube',`
+  <div class="box">${pair('Último guardado',esc(syncLabel(updatedAt)||'—'))}${pair('Metas en la nube',String(body.goalsCount??next.goals.length))}${pair('Movimientos en la nube',String(body.eventsCount??next.events.length))}</div>
+  <p class="hint">Se reemplazarán tus registros locales actuales (${s.goals.length} metas y ${s.events.length} movimientos) con la copia de Cloudflare.</p>`,'Restaurar respaldo',()=>{
+   save(next,'Respaldo restaurado de la nube',{skipSync:true})
+   cloud.rev=rev;cloud.lastSync=updatedAt;cloud.pending=false;cloud.lastError=''
+   saveCloudMeta();markBackedUp()
+  })
+ }catch{
+  error(Error('No se pudo conectar con la nube.'))
+ }finally{
+  syncing=false;refreshCloudBox()
+ }
+}
+async function cloudConnect(){
+ const raw=($('#cloudKeyInput')?.value||'').trim()
+ if(raw.length<6)throw Error('Escribe una clave de al menos 6 caracteres.')
+ syncing=true;refreshCloudBox()
+ try{
+  const {status,ok,body}=await cloudReq('GET',undefined,raw)
+  if(!ok)throw Error(cloudErrMsg(status,body))
+  cloud={key:raw,rev:'',lastSync:'',auto:true,pending:false,lastError:''}
+  if(body?.exists){
+   const next=validate(body.data,today())
+   const rev=body.rev||'',updatedAt=body.updatedAt||''
+   cloud.rev=rev;cloud.lastSync=updatedAt;saveCloudMeta()
+   openSheet('Nube conectada',`
+   <div class="box">${pair('Copia en la nube',esc(syncLabel(updatedAt)||'—'))}${pair('En la nube',(body.goalsCount??next.goals.length)+' metas · '+(body.eventsCount??next.events.length)+' mov.')}${pair('En este dispositivo',s.goals.length+' metas · '+s.events.length+' mov.')}</div>
+   <p class="hint">Ya hay un respaldo en Cloudflare. Puedes restaurarlo ahora o conservar los datos de este dispositivo.</p>
+   ${btn('cloudPull','Restaurar de la nube','download','primary full')}
+   ${btn('close','Conservar mis datos locales','','plain full')}`)
+  }else{
+   saveCloudMeta()
+   syncing=false
+   await cloudPush({force:true,silent:false})
+   if(dialog.open)settings()
+  }
+ }catch(err){
+  error(err instanceof Error?err:Error('No se pudo conectar con la nube.'))
+ }finally{
+  syncing=false;refreshCloudBox()
+ }
+}
 function resolvedTheme(){
  return themeMode==='dark'||(themeMode==='auto'&&!!window.matchMedia?.('(prefers-color-scheme: dark)').matches)?'dark':'light'
 }
@@ -809,13 +961,14 @@ function toast(msg){
  const t=$('#toast');t.textContent=msg;t.classList.add('shown')
  clearTimeout(timer);timer=setTimeout(()=>t.classList.remove('shown'),3500)
 }
-function save(next,msg){
+function save(next,msg,opts={}){
  validate(next,today())
  if(locked)throw Error('Activa el almacenamiento del navegador o recupera tu respaldo en Ajustes.')
  if(localStorage.getItem(storage)!==last)throw Error('Hay cambios en otra ventana. Recarga la página para verlos.')
  const str=JSON.stringify(next)
  localStorage.setItem(storage,str)
  last=str;s=next;dialog.close();reset();render();toast(msg)
+ if(!opts.skipSync)scheduleCloudSync()
 }
 function tab(next){page=next;historyMonth='';historyQuery='';historyFilter='all';dialog.close();render();window.scrollTo(0,0)}
 function btn(a,txt,ic='',cl='primary',id=''){
@@ -1352,13 +1505,28 @@ function settings(){
  ${field('gasBase','Gasolina por domingo',dec(s.gas))}
  <label class="check-inline"><input type="checkbox" id="cfgUseDidi" ${s.useDidiForecast?'checked':''}> Incluir promedio semanal de DiDi en proyecciones de metas</label>
  <div class="row">${btn('driveGoals','Metas de DiDi','target','plain full')}${btn('seed','Saldo inicial','wallet','plain full')}</div>
- <div class="box"><strong>Respaldo de tus datos</strong><p class="hint">Los datos se guardan en este dispositivo y no se sincronizan. Exporta una copia antes de cambiar de navegador o eliminar la app.</p>
+ <div class="box cloud-box">
+ <strong>Respaldo en la nube (Cloudflare)</strong>
+ <p id="cloudStatus" class="cloud-state" role="status"></p>
+ ${cloud.key?`
+ <label class="check-inline"><input type="checkbox" id="cloudAuto" ${cloud.auto?'checked':''}> Respaldar automáticamente al guardar</label>
+ <div class="row">${btn('cloudPush','Subir ahora','','white')}${btn('cloudPull','Restaurar','','white')}</div>
+ ${btn('cloudDisconnect','Desconectar este dispositivo','','link full')}`:`
+ <label class="field">Clave personal de respaldo<input type="password" id="cloudKeyInput" autocomplete="current-password" placeholder="Escribe tu clave de Cloudflare"></label>
+ ${btn('cloudConnect','Conectar con Cloudflare','shield','primary full')}
+ <p class="hint">Sincroniza tus datos con tu espacio privado en Cloudflare Workers + KV. Tu clave no se incluye en los respaldos JSON.</p>`}
+ </div>
+ <div class="box"><strong>Respaldo manual (archivo)</strong><p class="hint">Exporta una copia local antes de cambiar de navegador o eliminar la app.</p>
  <p class="hint">${bm.at?'Último respaldo: '+nice(bm.at,true):'Aún no has exportado un respaldo.'}</p>
  <div class="row">${btn('export','Exportar','','white')}${btn('import','Importar','','white')}</div>
  <input type="file" id="file" accept=".json,application/json" hidden></div>`,'Guardar ajustes',()=>{
   const n=clone(s);n.payment=amt('payment',1);n.gas=amt('gasBase');n.useDidiForecast=$('#cfgUseDidi').checked;save(n,'Ajustes guardados')
  })
- offlineStatus()
+ offlineStatus();refreshCloudBox()
+ if($('#cloudAuto'))$('#cloudAuto').onchange=()=>{
+  cloud.auto=$('#cloudAuto').checked;saveCloudMeta()
+  if(cloud.auto&&cloud.pending)cloudPush({silent:true})
+ }
  $('#file').onchange=async e=>{
   const f=e.target.files[0]
   if(!f)return
@@ -1397,6 +1565,14 @@ function run(a,id){
    for(const b of form.querySelectorAll('[data-a="setTheme"]'))b.setAttribute('aria-pressed',String(b.dataset.id===themeMode))
    return
   case 'snoozeBackup':snoozeBackup();render();toast('Te lo recordaremos en una semana');return
+  case 'cloudConnect':return cloudConnect()
+  case 'cloudPush':return cloudPush({silent:false,force:false})
+  case 'cloudForcePush':return cloudPush({silent:false,force:true})
+  case 'cloudPull':return cloudPull()
+  case 'cloudDisconnect':
+   clearTimeout(syncTimer)
+   cloud={key:'',rev:'',lastSync:'',auto:true,pending:false,lastError:''}
+   saveCloudMeta();settings();toast('Dispositivo desconectado de la nube');return
   case 'reloadApp':location.reload();return
   case 'dismissUpdate':if($('#updateBar'))$('#updateBar').hidden=true;return
   case 'histFilter':historyFilter=id;return render()
@@ -1465,10 +1641,12 @@ document.addEventListener('input',e=>{
 })
 document.addEventListener('change',e=>{if(e.target.id==='period'){historyMonth=e.target.value;render()}})
 window.matchMedia?.('(prefers-color-scheme: dark)').addEventListener?.('change',()=>{if(themeMode==='auto'){applyTheme();render()}})
+window.addEventListener('online',()=>{if(cloud.key&&cloud.pending)cloudPush({silent:true})})
 window.addEventListener('storage',e=>{if(e.key===storage&&e.newValue!==last){if(!dialog.open)location.reload();else toast('Los datos cambiaron en otra pestaña. Recarga antes de guardar.')}})
 let lastDay=today()
 document.addEventListener('visibilitychange',()=>{if(!document.hidden&&today()!==lastDay&&!dialog.open){lastDay=today();week=recent(lastDay);reset();render()}})
 applyTheme();reset();render()
 setupApp()
+if(cloud.key&&cloud.pending&&typeof navigator!=='undefined'&&navigator.onLine!==false)cloudPush({silent:true})
 
 })()
