@@ -944,3 +944,23 @@ html[data-theme="dark"] .cloud-state[data-state="ok"]::before{background:#38b88a
  html[data-theme="auto"] .cloud-state[data-state="pending"],html:not([data-theme]) .cloud-state[data-state="pending"]{color:#f3c469}
  html[data-theme="auto"] .cloud-state[data-state="ok"]::before,html:not([data-theme]) .cloud-state[data-state="ok"]::before{background:#38b88a}
 }
+
+/* Botón rápido de sincronización en el encabezado */
+#syncBtn{position:relative}
+#syncBtn::after{content:"";position:absolute;top:7px;right:7px;width:8px;height:8px;border-radius:50%;border:2px solid var(--surface);display:none}
+#syncBtn[data-sync="ok"]::after{display:block;background:#18835d}
+#syncBtn[data-sync="pending"]::after{display:block;background:#e09b24}
+#syncBtn[data-sync="error"]::after{display:block;background:var(--red)}
+@keyframes spin{to{transform:rotate(360deg)}}
+#syncBtn[data-sync="busy"] svg{animation:spin .85s linear infinite}
+#syncBtn:disabled{opacity:.72;cursor:wait}
+html[data-theme="dark"] #syncBtn[data-sync="ok"]::after{background:#38b88a}
+@media(prefers-color-scheme:dark){
+ html[data-theme="auto"] #syncBtn[data-sync="ok"]::after,html:not([data-theme]) #syncBtn[data-sync="ok"]::after{background:#38b88a}
+}
+@media(prefers-reduced-motion:reduce){#syncBtn[data-sync="busy"] svg{animation:none}}
+@media(max-width:385px){
+ .bar-tools{gap:4px}
+ .bar-tools .round{width:36px;height:36px}
+ #syncBtn::after{top:5px;right:5px;width:7px;height:7px}
+}

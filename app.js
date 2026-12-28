@@ -148,6 +148,7 @@ moon:'M20 14.5A8 8 0 1 1 9.5 4a6.5 6.5 0 0 0 10.5 10.5Z',
 search:'M11 4a7 7 0 1 0 0 14 7 7 0 0 0 0-14Zm10 17-4.4-4.4',
 target:'M12 3a9 9 0 1 0 0 18 9 9 0 0 0 0-18Zm0 4a5 5 0 1 0 0 10 5 5 0 0 0 0-10Zm0 4a1 1 0 1 0 0 2 1 1 0 0 0 0-2',
 shield:'M12 3l7 3v6c0 4.5-3 7.7-7 9-4-1.3-7-4.5-7-9V6l7-3Zm-2.5 9.2 1.8 1.8 3.7-4',
+sync:'M20 11a8 8 0 0 0-14.5-4.5L3 9m0-5v5h5M4 13a8 8 0 0 0 14.5 4.5L21 15m0 5v-5h-5',
 pig:'M7 6c3-2 7-2 10 0l4-2-1 5 2 2v5h-3l-2 4h-3v-2H9v2H6l-1-4C1 14 2 9 7 6M4 10Q1 11 1 8m14 2h1m-8-2h3'
 }
 function i(name,n=20){return '<svg aria-hidden="true" width="'+n+'" height="'+n+'" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round"><path d="'+paths[name]+'"/></svg>'}
@@ -182,11 +183,17 @@ function cloudStateInfo(){
  return {state:'ok',text:'Conectado'}
 }
 function refreshCloudBox(){
- const st=$('#cloudStatus')
- if(!st)return
  const info=cloudStateInfo()
- st.dataset.state=info.state
- st.textContent=info.text
+ const st=$('#cloudStatus')
+ if(st){st.dataset.state=info.state;st.textContent=info.text}
+ const sb=$('#syncBtn')
+ if(sb){
+  const label=cloud.key?'Sincronizar entre dispositivos · '+info.text:'Conectar respaldo en la nube'
+  sb.dataset.sync=syncing?'busy':info.state
+  sb.disabled=syncing
+  sb.setAttribute('aria-label',label)
+  sb.title=label
+ }
 }
 function cloudErrMsg(status,body){
  if(status===401)return 'Clave de respaldo incorrecta.'
@@ -253,10 +260,65 @@ async function cloudPush({silent=false,force=false}={}){
  }
 }
 function scheduleCloudSync(){
- if(!cloud.key||!cloud.auto)return
+ if(!cloud.key)return
  cloud.pending=true;saveCloudMeta();refreshCloudBox()
+ if(!cloud.auto)return
  clearTimeout(syncTimer)
  syncTimer=setTimeout(()=>{cloudPush({silent:true})},800)
+}
+async function cloudSync(){
+ if(!cloud.key){settings();$('#cloudKeyInput')?.focus?.();return}
+ if(syncing)return
+ if(typeof navigator!=='undefined'&&navigator.onLine===false){
+  toast('Sin conexión a internet.');return
+ }
+ clearTimeout(syncTimer)
+ syncing=true;refreshCloudBox()
+ try{
+  const {status,ok,body}=await cloudReq('GET')
+  if(!ok){
+   const msg=cloudErrMsg(status,body)
+   cloud.lastError=msg;saveCloudMeta()
+   toast(msg);return
+  }
+  if(!body?.exists){
+   syncing=false
+   await cloudPush({silent:false,force:true})
+   return
+  }
+  if(body.rev===cloud.rev){
+   if(cloud.pending||JSON.stringify(s)!==JSON.stringify(body.data)){
+    syncing=false
+    await cloudPush({silent:false,force:false})
+   }else{
+    cloud.lastSync=body.updatedAt||cloud.lastSync;cloud.lastError=''
+    saveCloudMeta();toast('Ya estás al día')
+   }
+   return
+  }
+  const remote=validate(body.data,today())
+  if(JSON.stringify(s)===JSON.stringify(remote)){
+   cloud.rev=body.rev;cloud.lastSync=body.updatedAt||''
+   cloud.pending=false;cloud.lastError=''
+   saveCloudMeta();markBackedUp()
+   toast('Ya estás al día');return
+  }
+  if(!cloud.pending&&(cloud.rev||(!s.events.length&&!s.goals.length))){
+   save(remote,'Sincronizado desde la nube',{skipSync:true})
+   cloud.rev=body.rev;cloud.lastSync=body.updatedAt||''
+   cloud.pending=false;cloud.lastError=''
+   saveCloudMeta();markBackedUp()
+   return
+  }
+  cloud.pending=true;cloud.lastError='Hay cambios en ambos dispositivos.'
+  saveCloudMeta()
+  cloudConflictSheet({rev:body.rev,updatedAt:body.updatedAt,eventsCount:body.eventsCount??remote.events.length,goalsCount:body.goalsCount??remote.goals.length})
+ }catch{
+  cloud.lastError='No se pudo conectar con la nube.';saveCloudMeta()
+  toast('No se pudo conectar con la nube.')
+ }finally{
+  syncing=false;refreshCloudBox()
+ }
 }
 async function cloudPull(){
  if(!cloud.key||syncing)return
@@ -1090,9 +1152,11 @@ function history(all=false){
 function render(){
  const t=totals(s)
  $('nav').innerHTML=[['home','Inicio'],['didi','DiDi'],['goals','Metas'],['history','Historial']].map(([k,v])=>`<button data-a="${k}" ${page===k?'aria-current="page"':''}>${i(k)}${v}</button>`).join('')
+ if($('#syncBtn'))$('#syncBtn').innerHTML=i('sync',19)
  if($('#eyeBtn')){$('#eyeBtn').innerHTML=i(privacyOn?'eyeOff':'eye',20);$('#eyeBtn').setAttribute('aria-pressed',String(privacyOn));$('#eyeBtn').setAttribute('aria-label',privacyOn?'Mostrar montos':'Ocultar montos')}
  if($('#themeBtn')){$('#themeBtn').innerHTML=i(resolvedTheme()==='dark'?'sun':'moon',20);$('#themeBtn').setAttribute('aria-label',resolvedTheme()==='dark'?'Cambiar a tema claro':'Cambiar a tema oscuro')}
  $('#gear').innerHTML=i('settings',22)
+ refreshCloudBox()
  const warn=locked?'<p class="loss">No pudimos leer tus datos. Revisa el almacenamiento del navegador antes de registrar movimientos.</p>':''
  if(page==='home'){
   main.innerHTML=warn+hero(t)+backupBanner()+driveHome()+spendHome()+`<div class="grid">${sundayPanel()}${goalsPanel(t)}</div>`+history();updateNet()
@@ -1510,6 +1574,7 @@ function settings(){
  <p id="cloudStatus" class="cloud-state" role="status"></p>
  ${cloud.key?`
  <label class="check-inline"><input type="checkbox" id="cloudAuto" ${cloud.auto?'checked':''}> Respaldar automáticamente al guardar</label>
+ ${btn('cloudSync','Sincronizar ahora','sync','primary full')}
  <div class="row">${btn('cloudPush','Subir ahora','','white')}${btn('cloudPull','Restaurar','','white')}</div>
  ${btn('cloudDisconnect','Desconectar este dispositivo','','link full')}`:`
  <label class="field">Clave personal de respaldo<input type="password" id="cloudKeyInput" autocomplete="current-password" placeholder="Escribe tu clave de Cloudflare"></label>
@@ -1566,6 +1631,7 @@ function run(a,id){
    return
   case 'snoozeBackup':snoozeBackup();render();toast('Te lo recordaremos en una semana');return
   case 'cloudConnect':return cloudConnect()
+  case 'cloudSync':return cloudSync()
   case 'cloudPush':return cloudPush({silent:false,force:false})
   case 'cloudForcePush':return cloudPush({silent:false,force:true})
   case 'cloudPull':return cloudPull()
