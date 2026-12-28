@@ -6,6 +6,40 @@ function key(d) {
 }
 function date(k) { return new Date(k+'T12:00:00') }
 function add(k,n) { let d=date(k); d.setDate(d.getDate()+n); return key(d) }
+function addMonths(k,n) {
+  const d=date(k),orig=d.getDate()
+  d.setDate(1)
+  d.setMonth(d.getMonth()+n)
+  const max=new Date(d.getFullYear(),d.getMonth()+1,0).getDate()
+  d.setDate(Math.min(orig,max))
+  return key(d)
+}
+function addSpan(baseDay,qty,unit) {
+  if(unit==='days')return add(baseDay,qty)
+  if(unit==='weeks')return add(baseDay,qty*7)
+  if(unit==='years')return addMonths(baseDay,qty*12)
+  return addMonths(baseDay,qty)
+}
+function goalPace(remaining,deadline,todayStr) {
+  const days=daysBetween(todayStr,deadline)
+  if(remaining<=0)return {done:true,expired:false,days,perDay:0,perWeek:0,perMonth:0}
+  if(days<=0)return {done:false,expired:true,days,perDay:remaining,perWeek:remaining,perMonth:remaining}
+  return {
+    done:false,
+    expired:false,
+    days,
+    perDay:Math.ceil(remaining/days),
+    perWeek:days<=7?remaining:Math.ceil(remaining*7/days),
+    perMonth:days<=30?remaining:Math.ceil(remaining*30.4375/days)
+  }
+}
+function timeLeftText(days) {
+  if(days===1)return '1 día'
+  if(days<14)return days+' días'
+  if(days<60)return '~'+Math.round(days/7)+' semanas ('+days+' días)'
+  if(days<365)return '~'+Math.round(days/30.4375)+' meses ('+days+' días)'
+  return '~'+fmt.format(Math.round(days*10/365.25)/10)+' años ('+days+' días)'
+}
 function sunday(k){ return add(k,(7-date(k).getDay())%7) }
 function cents(s, min=0) {
   let txt=String(s).trim().replace(',','.')
@@ -55,6 +89,7 @@ function validate(s,today) {
   const ids=new Set(),paid=new Set()
   for(let g of s.goals) {
     check(id(g.id)&&!ids.has(g.id)&&label(g.name)&&amount(g.target)&&Number.isInteger(g.icon)&&g.icon>=0&&g.icon<6&&Number.isInteger(g.rate)&&g.rate>=0&&g.rate<=100)
+    if(g.deadline!==undefined)check(goodDay(g.deadline),'Revisa la fecha objetivo de la meta.')
     ids.add(g.id)
   }
   for(let e of s.events) {
@@ -1076,10 +1111,15 @@ function planText(g,saved,short=false,useDidi=!!s.useDidiForecast){
 }
 function goalCard(g,t){
  const val=t.byGoal[g.id],pct=val===g.target?100:Math.floor(val/g.target*100)
+ let paceHtml=''
+ if(g.deadline&&val<g.target){
+  const p=goalPace(g.target-val,g.deadline,today())
+  paceHtml=p.expired?`<div class="goal-pace loss">Plazo vencido · ${nice(g.deadline,true)}</div>`:`<div class="goal-pace">Meta ${nice(g.deadline,true)} · <b>${money(p.perDay)}</b>/día · <b>${money(p.perWeek)}</b>/sem · <b>${money(p.perMonth)}</b>/mes</div>`
+ }
  return `<button data-a="detail" data-id="${g.id}" class="goal"><div class="row"><div class="title">${stamp(icons[g.icon],'tone'+g.icon)}<h3>${esc(g.name)}</h3></div><b>${pct}%</b></div>
  <div class="progress"><span style="width:${100*val/g.target}%"></span></div>
  <div class="row sub"><span><strong>${money(val)}</strong> de ${money(g.target)}</span><span>Faltan ${money(g.target-val)}</span></div>
- <div class="rate">${i('cal',16)} ${planText(g,val,true)}</div></button>`
+ <div class="rate">${i('cal',16)} ${planText(g,val,true)}</div>${paceHtml}</button>`
 }
 function goalsPanel(t,all=false){
  const has=s.goals.length>0
@@ -1189,6 +1229,11 @@ function goalSheet(old){
  <div class="iconset" role="group" aria-label="Ícono">${icons.map((x,j)=>`<label title="${labels[j]}"><input type="radio" name="icon" value="${j}" ${j===(old?.icon||0)?'checked':''} aria-label="${labels[j]}"><span>${i(x,23)}</span></label>`).join('')}</div>
  ${field('target','¿Cuánto quieres juntar?',old?dec(old.target):'','10000')}
  ${old?pair('Ahorrado hasta hoy',money(start)):field('initial','¿Cuánto ya tienes ahorrado?','0')}
+ <div class="field"><span>¿En cuánto tiempo quieres lograrlo? (opcional)</span>
+ <div class="goal-when"><input type="text" inputmode="numeric" id="goalSpan" maxlength="4" placeholder="Ej. 6" autocomplete="off" aria-label="Cantidad de tiempo">
+ <select id="goalUnit" aria-label="Unidad de tiempo"><option value="days">Días</option><option value="weeks">Semanas</option><option value="months" selected>Meses</option><option value="years">Años</option></select></div></div>
+ <div class="goal-date-row"><label class="field"><span>O elige fecha límite</span><input type="date" id="goalDate" value="${old?.deadline||''}"></label><button type="button" class="link" id="clearDeadline" ${old?.deadline?'':'hidden'}>Quitar plazo</button></div>
+ <div id="paceBox" class="box pace-box" hidden></div>
  <div class="box">${pair('Porcentaje a ahorrar','<span id="percent"></span>')}<input type="range" min="0" max="100" step="1" aria-label="Porcentaje de ahorro" id="rate" value="${old?.rate??50}">
  <label class="check-inline"><input type="checkbox" id="useDidi" ${s.useDidiForecast?'checked':''}> Incluir promedio semanal de DiDi (${didiAvg.weeks?money(didiAvg.weekly)+'/sem':'sin datos aún'})</label>
  <div id="projection"></div></div>
@@ -1198,7 +1243,14 @@ function goalSheet(old){
   if(!name)throw Error('Dale un nombre a tu meta.')
   const target=amt('target',1),initial=old?start:amt('initial')
   if(initial>target)throw Error('Tu ahorro supera el objetivo. Ajusta la cantidad.')
+  const deadline=($('#goalDate').value||'').trim()
+  if(deadline){
+   if(!/^\d{4}-\d\d-\d\d$/.test(deadline)||key(date(deadline))!==deadline)throw Error('Revisa la fecha límite de tu meta.')
+   if(deadline!==old?.deadline&&deadline<=today())throw Error('Elige una fecha posterior a hoy para tu meta.')
+   if(daysBetween(today(),deadline)>365*50)throw Error('Elige un plazo de hasta 50 años.')
+  }
   const g={id:old?.id||uid(),name,target,rate:+$('#rate').value,icon:+form.elements.icon.value}
+  if(deadline)g.deadline=deadline
   const n=clone(s)
   n.useDidiForecast=$('#useDidi').checked
   if(old)n.goals[n.goals.findIndex(v=>v.id===old.id)]=g
@@ -1208,24 +1260,70 @@ function goalSheet(old){
   }
   save(n,old?'Meta actualizada':'Meta creada')
  })
+ function syncFromSpan(){
+  const raw=($('#goalSpan').value||'').trim()
+  if(!raw){preview();return}
+  if(/^\d{1,4}$/.test(raw)&&+raw>0){
+   const d=addSpan(today(),+raw,$('#goalUnit').value)
+   if(daysBetween(today(),d)<=365*50)$('#goalDate').value=d
+  }
+  preview()
+ }
  function preview(){
   const rate=+$('#rate').value,useDidi=$('#useDidi').checked
   $('#percent').textContent=rate+' %'
   const f=forecast(s,today(),1,rate,useDidi)
+  const deadline=($('#goalDate').value||'').trim()
+  const clr=$('#clearDeadline');if(clr)clr.hidden=!deadline
+  const paceBox=$('#paceBox')
   let text='Indica un objetivo para estimar la fecha.'
+  let rem=null
   try{
    const a=amt('target',1),b=old?start:amt('initial')
-   text=b>a?'El ahorro supera tu objetivo.':planText({target:a,rate},b,true,useDidi)
+   if(b>a)text='El ahorro supera tu objetivo.'
+   else{text=planText({target:a,rate},b,true,useDidi);rem=a-b}
   }catch{}
+  if(paceBox){
+   const validDate=/^\d{4}-\d\d-\d\d$/.test(deadline)&&key(date(deadline))===deadline
+   if(!validDate||rem===null){paceBox.hidden=true;paceBox.innerHTML=''}
+   else{
+    const p=goalPace(rem,deadline,today())
+    paceBox.hidden=false
+    if(p.expired)paceBox.innerHTML='<p class="hint loss">Elige una fecha posterior a hoy para calcular el ritmo.</p>'
+    else if(p.done)paceBox.innerHTML='<p class="hint">¡Ya alcanzaste el objetivo de esta meta!</p>'
+    else{
+     const cmp=f.weekly>=p.perWeek?'Con tu aporte previsto ('+money(f.weekly)+'/sem) sí alcanzas esta fecha.':f.weekly>0?'Tu aporte previsto es '+money(f.weekly)+'/sem; necesitarías ~'+money(p.perWeek-f.weekly)+' extra por semana.':'Aproximado según lo que falta por juntar hasta esa fecha.'
+     paceBox.innerHTML=`<div class="row pace-head"><b>Ritmo aproximado</b><small>${nice(deadline,true)} · ${timeLeftText(p.days)}</small></div>
+     <div class="pace-grid"><div><span>Al día</span><strong>${money(p.perDay)}</strong></div><div><span>A la semana</span><strong>${money(p.perWeek)}</strong></div><div><span>Al mes</span><strong>${money(p.perMonth)}</strong></div></div>
+     <p class="hint">${cmp}</p>`
+    }
+   }
+  }
   $('#projection').innerHTML=`<strong>${money(f.weekly)} ${f.didiWeeks>0?'por semana':'por domingo'}</strong><p>${text}</p>`
  }
  for(let el of form.querySelectorAll('input'))el.oninput=preview
+ $('#goalSpan').oninput=syncFromSpan
+ $('#goalUnit').onchange=syncFromSpan
+ $('#goalDate').oninput=$('#goalDate').onchange=()=>{$('#goalSpan').value='';preview()}
+ $('#clearDeadline').onclick=()=>{$('#goalSpan').value='';$('#goalDate').value='';preview()}
  $('#useDidi').onchange=preview
  preview()
 }
 function detail(g){
  const t=totals(s),v=t.byGoal[g.id],f=forecast(s,today(),g.target-v,g.rate)
+ let paceCard=''
+ if(g.deadline&&v<g.target){
+  const p=goalPace(g.target-v,g.deadline,today())
+  if(p.expired)paceCard=`<div class="box pace-box">${pair('Fecha objetivo',nice(g.deadline,true))}<p class="hint loss">El plazo venció. Edita la meta si quieres definir una nueva fecha.</p></div>`
+  else{
+   const cmp=f.weekly>=p.perWeek?'Con tu aporte previsto ('+money(f.weekly)+'/sem) sí alcanzas esta fecha.':f.weekly>0?'Tu aporte previsto es '+money(f.weekly)+'/sem; necesitarías ~'+money(p.perWeek-f.weekly)+' extra por semana.':''
+   paceCard=`<div class="box pace-box"><div class="row pace-head"><b>Para lograrlo el ${nice(g.deadline,true)}</b><small>${timeLeftText(p.days)}</small></div>
+   <div class="pace-grid"><div><span>Al día</span><strong>${money(p.perDay)}</strong></div><div><span>A la semana</span><strong>${money(p.perWeek)}</strong></div><div><span>Al mes</span><strong>${money(p.perMonth)}</strong></div></div>
+   ${cmp?`<p class="hint">${cmp}</p>`:''}</div>`
+  }
+ }
  openSheet(esc(g.name),`<div class="box">${pair('Ahorrado',money(v))}${pair('Objetivo',money(g.target))}${pair('Te faltan',money(g.target-v),'sum')}</div>
+ ${paceCard}
  <div>${pair(f.didiWeeks>0?'Del neto semanal':'Del neto del domingo',g.rate+' %')}<p class="hint">${planText(g,v)}. ${f.didiWeeks>0?'Incluye tu promedio semanal de DiDi ('+money(f.didiWeekly)+').':'Estimación con dos pagos y '+money(s.gas)+' de gasolina cada domingo para esta meta.'}</p></div>
  ${v<g.target?btn('move','Apartar dinero','plus','primary full',g.id):''}
  ${v>0?btn('out','Pasar a disponible','wallet','soft full',g.id):''}
